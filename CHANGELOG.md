@@ -4,6 +4,10 @@ All notable changes to OhMatrix are written here, newest first. The text of a ve
 takes the section whose heading is `## [x.y.z]`; a version with no section gets the notes GitHub generates from the commits).
 A version lists what changed since the version before it.
 
+## [1.4.0] - 2026.12.13
+
+OhMatrix native desktop now available!
+
 ## [1.3.0] - 2026-12-12
 
 Translation available! You can now add your own LLM API to translate chat messages with a single click.
