@@ -39,6 +39,7 @@ public sealed class MainScreen : Grid {
     private readonly RoomInfoPanel infoPanel;
 
     private readonly LanguagePage languagePage;
+    private readonly TranslationPage translationPage;
     private readonly ExplorePage explorePage;
     private readonly SettingsPage settingsPage;
     private readonly AboutPage aboutPage;
@@ -117,6 +118,7 @@ public sealed class MainScreen : Grid {
                 .OpenPinnedList();
         };
         languagePage = new LanguagePage(controller);
+        translationPage = new TranslationPage(controller);
         explorePage = new ExplorePage(controller);
         settingsPage = new SettingsPage(controller);
         aboutPage = new AboutPage(controller);
@@ -136,10 +138,10 @@ public sealed class MainScreen : Grid {
         // are in the tree: they go with the screen all the same.
         foreach (var owned in new object[] {
                      list, narrowChat, wideChat, profilePage, themePage,
-                     infoPanel, languagePage, explorePage, settingsPage,
-                     aboutPage, settingsShell, sessionsPage, accountsPage,
-                     fontPage, advancedPage, logPage, encryptionPage, spacePage,
-                     verifyDialog, callScreen
+                     infoPanel, languagePage, translationPage, explorePage,
+                     settingsPage, aboutPage, settingsShell, sessionsPage,
+                     accountsPage, fontPage, advancedPage, logPage,
+                     encryptionPage, spacePage, verifyDialog, callScreen
                  })
             Lifetime.Own(this, owned);
         listHost.Child = list;
@@ -245,6 +247,7 @@ public sealed class MainScreen : Grid {
     public ThemePage ThemeScreen => themePage;
 
     public LanguagePage LanguageScreen => languagePage;
+    public TranslationPage TranslationScreen => translationPage;
     public ExplorePage ExploreScreen => explorePage;
     public SettingsPage SettingsScreen => settingsPage;
     public AboutPage AboutScreen => aboutPage;
@@ -326,6 +329,7 @@ public sealed class MainScreen : Grid {
             SidebarPage.Settings => settingsPage,
             SidebarPage.Theme => themePage,
             SidebarPage.Language => languagePage,
+            SidebarPage.Translation => translationPage,
             SidebarPage.Font => fontPage,
             SidebarPage.Advanced => advancedPage,
             SidebarPage.Sessions => sessionsPage,

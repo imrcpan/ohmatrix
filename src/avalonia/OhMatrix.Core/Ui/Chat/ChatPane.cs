@@ -619,7 +619,8 @@ public sealed partial class ChatPane : Grid {
             }
         });
         scroller.ScrollChanged += (_, e) => OnScroll(e);
-        Lifetime.OwnAll(this, actions, groupDialog, emojiPicker, attachMenu,
+        Lifetime.OwnAll(this, actions, groupDialog, languageDialog, emojiPicker,
+            attachMenu,
             deleteDialog, viewer, video, mentionMenu, pinnedDialog, CallPrompt);
         Lifetime.Watch(this, controller, _ => Apply());
         Lifetime.OnRelease(this, Retire);
@@ -1357,6 +1358,10 @@ public sealed partial class ChatPane : Grid {
             items.Add(new MenuItem(controller.T("sticker.add"),
                 () => AskStickerGroup(window, item),
                 Icon: "sticker"));
+        if (controller.CanTranslate && Translatable(item))
+            items.Add(new MenuItem(controller.T("translation.action"),
+                () => TranslateByHand(window, item),
+                Icon: "globe"));
         items.Add(new MenuItem(controller.T("select.multi"),
             () => StartSelect(item),
             Icon: "multiSelect"));

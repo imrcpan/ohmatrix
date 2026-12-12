@@ -19,6 +19,7 @@ public enum SidebarPage {
     Accounts,
     Font,
     About,
+    Translation,
 }
 
 public enum AuthStatus {

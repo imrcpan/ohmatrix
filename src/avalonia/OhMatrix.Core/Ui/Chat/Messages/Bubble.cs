@@ -28,6 +28,7 @@ public sealed class Bubble : Border {
     private readonly SolidColorBrush linkForeground = new();
     private readonly SolidColorBrush mentionBackground = new();
     private readonly SolidColorBrush imageFill = new();
+    private readonly SolidColorBrush separator = new();
 
     // The bubble of a sticker has no fill; its picture is drawn on the chat.
     private bool sticker;
@@ -47,6 +48,8 @@ public sealed class Bubble : Border {
         Foreground = Brushes.Transparent
     };
 
+    private bool timeInBody = true;
+    private StackPanel? translation;
     private TextBlock? sender;
     private Icon? mark;
     private readonly AudioCard? audio;
@@ -192,7 +195,9 @@ public sealed class Bubble : Border {
             }
 
             shownLength = at;
-            body.Inlines.Add(timeRun);
+            // With a translation under the text, the time goes to the end of that.
+            if (timeInBody)
+                body.Inlines.Add(timeRun);
         }
 
         Fill();
@@ -571,6 +576,69 @@ public sealed class Bubble : Border {
         audio?.UpdatePresentation(colors, mine, foreground, metadata.Color);
     }
 
+    /// <summary>
+    /// Shows a translation under the text: a thin line, the label, and the translated text with the time at its end, or the blinking dots while
+    /// it is being fetched (<paramref name="text"/> null). A null <paramref name="label"/> takes it away again.
+    /// </summary>
+    public void SetTranslation(string? label, string? text)
+    {
+        if (translation != null)
+            stack.Children.Remove(translation);
+        translation = null;
+        var words = text == null ? null : TranslatedText(text);
+        // The time sits at the end of the translation when there is one, else at the end of the text.
+        body.Inlines!.Remove(timeRun);
+        var show = label != null && words != null;
+        timeInBody = !show;
+        if (timeInBody)
+            body.Inlines.Add(timeRun);
+        if (label == null)
+            return;
+        var panel = new StackPanel {
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        panel.Children.Add(new Border {
+            Height = 1,
+            Background = separator,
+            Margin = new Thickness(0, 0, 0, 5),
+        });
+        panel.Children.Add(new TextBlock {
+            Text = label,
+            FontSize = 11,
+            Foreground = metadata,
+            Margin = new Thickness(0, 0, 0, 2),
+        });
+        if (words != null) {
+            words.Inlines!.Add(timeRun);
+            panel.Children.Add(words);
+        } else
+            panel.Children.Add(new BlinkingDots(metadata));
+
+        translation = panel;
+        stack.Children.Add(panel);
+    }
+
+    /// <summary>Whether the translation (or its dots) is shown now.</summary>
+    public bool HasTranslation => translation != null;
+
+    /// <summary>The blinking dots shown while a translation is being fetched, or null.</summary>
+    public BlinkingDots? Loading =>
+        translation?.Children.OfType<BlinkingDots>().FirstOrDefault();
+
+    private SelectableTextBlock TranslatedText(string text)
+    {
+        var block = new SelectableTextBlock {
+            FontSize = 16,
+            Foreground = foreground,
+            Background = Brushes.Transparent,
+            TextWrapping = TextWrapping.Wrap,
+            Padding = new Thickness(0, 0, 0, 3),
+            Margin = new Thickness(0, -1, 0, -2),
+        };
+        block.Inlines!.Add(new Run(text));
+        return block;
+    }
+
     private void MeasureTime()
     {
         metaRow.Measure(Size.Infinity);
@@ -616,6 +684,8 @@ public sealed class Bubble : Border {
             : secondary.Color;
         linkForeground.Color = mine ? colors.BubbleOutText : colors.Accent;
         mentionBackground.Color = colors.MentionBg;
+        separator.Color =
+            mine ? Color.FromArgb(46, 255, 255, 255) : colors.Separator;
         imageFill.Color =
             ThemeColor.Mix(colors.BubbleIn, colors.Separator, 0.5);
         previewFill.Color = mine

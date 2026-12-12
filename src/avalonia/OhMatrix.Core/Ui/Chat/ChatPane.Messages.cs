@@ -58,6 +58,7 @@ public sealed partial class ChatPane {
     private int messageFont = -1;
     private string? messageLocale;
     private bool messageAccent;
+    private string? messageTranslation;
     private bool messageGroup;
     private DateTime messageDay;
     private int presentationVersion;
@@ -163,6 +164,7 @@ public sealed partial class ChatPane {
                messageLocale != state.Locale ||
                messageFont != Fonts.Version ||
                messageAccent != state.Prefs.OwnBubbleAccent ||
+               messageTranslation != TranslationKey(state.Prefs) ||
                messageGroup != IsGroup(state) ||
                !ReferenceEquals(indexedMembers, state.Details?.Members) ||
                messageDay != time.GetUtcNow().LocalDateTime.Date;
@@ -231,6 +233,7 @@ public sealed partial class ChatPane {
             messageLocale = state.Locale;
             messageFont = Fonts.Version;
             messageAccent = state.Prefs.OwnBubbleAccent;
+            messageTranslation = TranslationKey(state.Prefs);
             messageGroup = IsGroup(state);
             messageDay = time.GetUtcNow().LocalDateTime.Date;
             bubbleWidth = MessageWidth();
@@ -441,6 +444,7 @@ public sealed partial class ChatPane {
             else
                 view.Column!.Children[0] = bubble;
             view.Bubble = bubble;
+            ShowTranslation(entry);
         } else if (appearance) {
             view.Bubble.UpdatePresentation(colors,
                 Format.Clock(item.Ts, messageLocale!), item.IsOwn,
@@ -478,6 +482,7 @@ public sealed partial class ChatPane {
         view.StickAbove = entry.StickAbove;
         view.StickBelow = entry.StickBelow;
         view.Presentation = presentationVersion;
+        AutoTranslate(entry);
     }
 
     private Bubble MakeBubble(MessageEntry entry, ColorTokens colors)

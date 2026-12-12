@@ -939,14 +939,16 @@ public partial class ChatPaneTests {
     private static async Task<(Window Window, AppController Controller, Engine
             Engine, MainScreen
             Screen)>
-        Open(string theme, double width, bool withStickers = false)
+        Open(string theme, double width, bool withStickers = false,
+            ITranslator? translator = null)
     {
         var engine = new Engine();
         var controller = new AppController(engine, new NoSessions(), null, null,
             engine, engine,
             new Media(), new Profiles(), Sessions, null, Keys, CallNotes,
             Verify, CallLine,
-            CallMedia, CallSound, withStickers ? Stickers : null);
+            CallMedia, CallSound, withStickers ? Stickers : null,
+            translator: translator);
         controller.SetPreferences(p => p with {
             Locale = "en",
             Theme = theme
@@ -1276,7 +1278,8 @@ public partial class ChatPaneTests {
             TopLevel.GetTopLevel(shell));
         host.UpdateLayout();
         Assert.Equal([
-                "General", "Language", "Theme", "Fonts", "Sessions",
+                "General", "Language", "Translation", "Theme", "Fonts",
+                "Sessions",
                 "Advanced", "About"
             ],
             shell.Entries.Select(e =>
@@ -4783,5 +4786,144 @@ public partial class ChatPaneTests {
     private static ChatPane FindPane(MainScreen screen)
     {
         return (ChatPane)screen.Wide;
+    }
+
+    private sealed class Echo : ITranslator {
+        public readonly List<string> Asked = [];
+
+        public Task<string?> Translate(string text,
+            TranslationProvider provider,
+            string target)
+        {
+            Asked.Add(text);
+            return Task.FromResult<string?>("T: " + text);
+        }
+    }
+
+    private static void UseProvider(AppController controller, bool auto)
+    {
+        controller.SetPreferences(p => p with {
+            TranslationProviders = [
+                new TranslationProvider {
+                    Id = "p",
+                    Name = "P",
+                    Kind = TranslationKinds.AnthropicMessages,
+                    ApiKey = "k",
+                    Model = "m",
+                }
+            ],
+            TranslationProviderId = "p",
+            TranslationTargetLanguage = "fr",
+            TranslationAutoTranslate = auto,
+        });
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static int Translations(ChatPane pane)
+    {
+        return pane.Messages.GetVisualDescendants().OfType<TextBlock>()
+            .Count(t => t.Text == "Translation");
+    }
+
+    [AvaloniaFact]
+    public async Task The_menu_translates_by_hand_and_the_bubble_shows_it()
+    {
+        var echo = new Echo();
+        var (window, controller, _, screen) =
+            await Open("light", 1000, translator: echo);
+        controller.SelectRoom("!g");
+        await Task.Delay(50);
+        Dispatcher.UIThread.RunJobs();
+        var pane = FindPane(screen);
+        var target = controller.Store.Value.Timeline.First(i => i.Id == "2");
+        // With no provider chosen there is no entry in the menu.
+        pane.OpenActions(pane.Messages, target);
+        var without = pane.Actions.Rows.Count;
+        pane.Actions.Close();
+        UseProvider(controller, false);
+        pane.OpenActions(pane.Messages, target);
+        Assert.Equal(without + 1, pane.Actions.Rows.Count);
+        pane.Actions.Close();
+        Assert.Equal(0, Translations(pane));
+
+        await pane.TranslateMessage(target);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal([target.Body], echo.Asked);
+        Assert.Equal(1, Translations(pane));
+        Save(window, "translated");
+        Assert.Contains(pane.Messages.GetVisualDescendants()
+            .OfType<SelectableTextBlock>(), t => t.Inlines!
+            .OfType<Avalonia.Controls.Documents.Run>()
+            .Any(r => r.Text == "T: " + target.Body));
+    }
+
+    [AvaloniaFact]
+    public async Task Automatic_translation_translates_what_is_on_the_screen()
+    {
+        var echo = new Echo();
+        var (_, controller, _, screen) =
+            await Open("light", 1000, translator: echo);
+        controller.SelectRoom("!g");
+        await Task.Delay(50);
+        Dispatcher.UIThread.RunJobs();
+        var pane = FindPane(screen);
+        Assert.Equal(0, Translations(pane));
+        UseProvider(controller, true);
+        await Task.Delay(100);
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotEmpty(echo.Asked);
+        // The rows that are made are translated, and each shows it; a row below the window is not made yet.
+        Assert.True(echo.Asked.Count >= 3);
+        Assert.Equal(echo.Asked.Count, echo.Asked.Distinct().Count());
+        var shown = Translations(pane);
+        Assert.InRange(shown, 3, echo.Asked.Count);
+    }
+
+    [AvaloniaFact]
+    public async Task The_translation_pane_sets_up_providers_and_the_language()
+    {
+        var (window, controller, _, screen) = await Open("light", 1000);
+        controller.OpenSidebarPage(SidebarPage.Translation);
+        Dispatcher.UIThread.RunJobs();
+        var shell = screen.SettingsWindowContent;
+        Assert.Same(screen.TranslationScreen, shell.Pane);
+        Assert.Equal(SidebarPage.Translation, shell.Chosen);
+        var page = screen.TranslationScreen;
+        Assert.Empty(page.ProviderRows);
+        // A provider is added with the form, and chosen as the service.
+        page.Form.Show(TopLevel.GetTopLevel(page)!, Themes.Get("light")!.Colors,
+            null, p => controller.SetPreferences(x => x with {
+                TranslationProviders = [p],
+                TranslationProviderId = p.Id,
+            }));
+        Assert.True(page.Form.SaveButton.Disabled);
+        page.Form.NameField.Text = "Mine";
+        page.Form.KeyField.Text = "sk-1";
+        page.Form.ModelField.Text = "deepseek-flash";
+        Assert.False(page.Form.SaveButton.Disabled);
+        page.Form.Confirm();
+        Dispatcher.UIThread.RunJobs();
+        var saved = controller.Store.Value.Prefs.TranslationProviders.Single();
+        Assert.Equal(("Mine", "sk-1", "deepseek-flash", null),
+            (saved.Name, saved.ApiKey, saved.Model, saved.BaseUrl));
+        Assert.Single(page.ProviderRows);
+        Assert.Same(saved, controller.ActiveTranslationProvider);
+        // The form is shown again, to change the provider, and again for a new one.
+        var host = TopLevel.GetTopLevel(page)!;
+        page.Form.Show(host, Themes.Get("light")!.Colors, saved, _ => {
+        });
+        Assert.Equal("Mine", page.Form.NameField.Text);
+        page.Form.Close();
+        page.Form.Show(host, Themes.Get("light")!.Colors, null, _ => {
+        });
+        Assert.Equal("", page.Form.NameField.Text);
+        page.Form.Close();
+        controller.SetPreferences(x => x with {
+            TranslationTargetLanguage = "zh-CN",
+            TranslationAutoTranslate = true,
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(page.AutoToggle.IsOn);
+        Save(window, "translation-pane");
     }
 }

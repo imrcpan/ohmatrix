@@ -37,6 +37,7 @@ public sealed class SettingsShell : Grid {
     private static readonly Entry[] Kinds = [
         new(SidebarPage.Settings, "gear", "general"),
         new(SidebarPage.Language, "globe", "language"),
+        new(SidebarPage.Translation, "globe", "translation"),
         new(SidebarPage.Theme, "palette", "theme"),
         new(SidebarPage.Font, "font", "font"),
         new(SidebarPage.Sessions, "device", "sessions"),
