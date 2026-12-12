@@ -325,7 +325,7 @@ public static partial class StickerPack {
                         ["url"] = icon.Url,
                         ["mimeType"] = icon.MimeType
                     };
-            array.Add(item);
+            array.Add((JsonNode)item);
         }
 
         var text = new JsonObject {
