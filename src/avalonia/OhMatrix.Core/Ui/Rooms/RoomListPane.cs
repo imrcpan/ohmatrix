@@ -675,7 +675,8 @@ public sealed class RoomListPane : Grid {
                 return;
             if (current.IsSpace)
                 controller.OpenSpace(current.Id);
-            else
+            // The chat that is open is not opened again.
+            else if (controller.Store.Value.SelectedRoomId != current.Id)
                 controller.SelectRoom(current.Id);
         };
         return entry;
