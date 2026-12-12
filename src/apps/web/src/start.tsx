@@ -35,6 +35,24 @@ export async function startWeb(overrides: Partial<AppServices> = {}): Promise<vo
     save: async (p: Preferences) => localStorage.setItem(PREFS_KEY, JSON.stringify(p)),
   };
 
+  // A cache of what can be made again (translations); a full or blocked storage just means no caching.
+  const kv = {
+    get: async (key: string): Promise<string | null> => {
+      try {
+        return localStorage.getItem(`ohmatrix.kv.v1.${key}`);
+      } catch {
+        return null;
+      }
+    },
+    set: async (key: string, value: string): Promise<void> => {
+      try {
+        localStorage.setItem(`ohmatrix.kv.v1.${key}`, value);
+      } catch {
+        // full or blocked: the value is only not cached
+      }
+    },
+  };
+
   // The name and picture of each account as last seen, kept in this browser (not secret: it is what is on the screen).
   const profileCache = {
     load: async (userId: string): Promise<Profile | null> => {
@@ -63,6 +81,7 @@ export async function startWeb(overrides: Partial<AppServices> = {}): Promise<vo
     // Set by the build (scripts/build-web.sh --version a.b.c); a development server has none.
     ...(import.meta.env.VITE_APP_VERSION ? { appVersion: import.meta.env.VITE_APP_VERSION as string } : {}),
     preferences,
+    kv,
     profileCache,
     notifications: createWebNotifications(),
     callSounds: createWebCallSounds(),

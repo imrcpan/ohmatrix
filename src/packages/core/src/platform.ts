@@ -93,6 +93,12 @@ export interface PreferencesStore {
   save(prefs: Preferences): Promise<void>;
 }
 
+/** A small local key-value store for what can be made again (a cache), not for secrets. */
+export interface KeyValueStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+}
+
 /** One audio clip being played: the part of a browser audio element the app uses, which a phone's player can stand in for. */
 export interface AudioClip {
   /** Seconds. Setting it jumps there. */
@@ -145,6 +151,8 @@ export interface PlatformServices {
   createAudio?(url: string): AudioClip;
   /** Absent = a call makes no sound of its own. */
   callSounds?: CallSounds;
+  /** Absent = a cache lives only for this run. */
+  kv?: KeyValueStore;
   /** Absent = preferences live only for this run. */
   preferences?: PreferencesStore;
   /** Absent = the profile is shown once the server has given it. */

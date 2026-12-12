@@ -6,6 +6,7 @@ import {
   type AudioClip,
   type NotificationPermission,
   type AppServices,
+  type KeyValueStore,
   type PreferencesStore,
   type Profile,
   type ProfileCache,
@@ -40,6 +41,33 @@ export function filePreferences(): PreferencesStore {
       const f = file();
       if (!f.exists) f.create();
       f.write(JSON.stringify(prefs));
+    },
+  };
+}
+
+/** The key-value store is one small JSON file next to the preferences; it is read once and kept in memory. */
+export function fileKeyValue(): KeyValueStore {
+  const file = () => new File(Paths.document, "kv.json");
+  let data: Promise<Record<string, string>> | undefined;
+  const load = () =>
+    (data ??= (async () => {
+      try {
+        const f = file();
+        return f.exists ? (JSON.parse(await f.text()) as Record<string, string>) : {};
+      } catch {
+        return {};
+      }
+    })());
+  return {
+    async get(key) {
+      return (await load())[key] ?? null;
+    },
+    async set(key, value) {
+      const all = await load();
+      all[key] = value;
+      const f = file();
+      if (!f.exists) f.create();
+      f.write(JSON.stringify(all));
     },
   };
 }
@@ -488,6 +516,7 @@ export function phoneServices(): AppServices {
     ...(share && { incomingShare: share }),
     ...appIconsService(),
     preferences: filePreferences(),
+    kv: fileKeyValue(),
     profileCache: fileProfileCache(),
     pickFiles,
     pickPhoto,
