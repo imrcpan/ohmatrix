@@ -25,7 +25,9 @@ public sealed class AppController(
     Calls.ICallSounds? callSounds = null,
     IStickersEngine? stickersEngine = null,
     ISearchEngine? searchEngine = null,
-    ISpacesEngine? spacesEngine = null
+    ISpacesEngine? spacesEngine = null,
+    ITranslator? translator = null,
+    ITranslationCache? translationCache = null
 ) {
     private static readonly Logger logger = Logger.GetDefault();
 
@@ -1433,6 +1435,49 @@ public sealed class AppController(
             Prefs = change(s.Prefs)
         });
         SavePreferences();
+    }
+
+    /// <summary>The provider that translates now, or null when translation is off (or its provider was deleted).</summary>
+    public TranslationProvider? ActiveTranslationProvider {
+        get {
+            var prefs = Store.Value.Prefs;
+            return prefs.TranslationProviderId == null
+                ? null
+                : prefs.TranslationProviders.FirstOrDefault(p =>
+                    p.Id == prefs.TranslationProviderId);
+        }
+    }
+
+    /// <summary>Whether a text message can be translated: a provider is chosen and the app can reach it.</summary>
+    public bool CanTranslate =>
+        translator != null && ActiveTranslationProvider != null;
+
+    /// <summary>
+    /// Translates <paramref name="text"/> into <paramref name="target"/>; null when it is already in that language. By hand
+    /// (<paramref name="auto"/> false) it always asks the provider; automatically it reads what was translated before first. Either way a
+    /// new translation is remembered, replacing the old one. Fails with a <see cref="TranslationException"/>.
+    /// </summary>
+    public async Task<string?> Translate(string text, string target,
+        bool auto)
+    {
+        var provider = ActiveTranslationProvider;
+        if (translator == null || provider == null)
+            throw new TranslationException(this.T("translation.error"));
+        if (auto && translationCache != null) {
+            var hit = await Quietly(() =>
+                translationCache.Get(text, target));
+            // A cached copy equal to the original records that the message is in the target language already.
+            if (hit != null)
+                return hit == text ? null : hit;
+        }
+
+        var result = await translator.Translate(text, provider, target);
+        if (translationCache != null)
+            _ = Quietly(async () => {
+                await translationCache.Set(text, target, result ?? text);
+                return true;
+            });
+        return result;
     }
 
     /// <summary>

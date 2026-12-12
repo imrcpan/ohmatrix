@@ -54,6 +54,10 @@ public class App : Application {
             );
             AccountManager? manager = null;
 
+            // What was translated is shared too: the same text has the same translation in every account.
+            var translator = new OhMatrix.Core.Engine.HttpTranslator();
+            var translations = new FileTranslationCache(data);
+
             // Each account has its own folder, engines and controller; the preferences are shared.
             AppController Create(string dir)
             {
@@ -85,7 +89,9 @@ public class App : Application {
                     new OhMatrix.Core.Calls.VlcCallSounds(),
                     stickers,
                     search,
-                    spaces
+                    spaces,
+                    translator,
+                    translations
                 );
             }
 

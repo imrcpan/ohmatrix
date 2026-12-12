@@ -15,6 +15,7 @@ namespace OhMatrix.Core.Storage;
 [JsonSerializable(typeof(Preferences))]
 [JsonSerializable(typeof(Profile))]
 [JsonSerializable(typeof(StoredAccounts))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 internal sealed partial class StorageJson : JsonSerializerContext;
 
 /// <summary>Keeps one value as a JSON file, written through a temporary file so that a crash never leaves half of it.</summary>
@@ -118,5 +119,40 @@ public sealed class FileAccountsStore(string directory) : IAccountsStore {
     {
         return JsonFile.Write(Path, accounts,
             StorageJson.Default.StoredAccounts);
+    }
+}
+
+/// <summary>What was translated, in <c>translations.json</c> of a data directory: read once, kept in memory, written after each new entry.</summary>
+public sealed class FileTranslationCache(string directory)
+    : ITranslationCache {
+    private Dictionary<string, string>? entries;
+
+    private string Path =>
+        System.IO.Path.Combine(directory, "translations.json");
+
+    // The language and the text make the key; a line feed cannot be in a language id, so the two never run together.
+    private static string Key(string text, string target)
+    {
+        return target + "\n" + text;
+    }
+
+    private async Task<Dictionary<string, string>> Load()
+    {
+        return entries ??= await JsonFile.Read(Path,
+            StorageJson.Default.DictionaryStringString) ?? [];
+    }
+
+    public async Task<string?> Get(string text, string target)
+    {
+        return (await Load()).GetValueOrDefault(Key(text, target));
+    }
+
+    public async Task Set(string text, string target, string translation)
+    {
+        var all = await Load();
+        all[Key(text, target)] = translation;
+        // A copy: the file is written on another thread while the next entry may be added.
+        await JsonFile.Write(Path, new Dictionary<string, string>(all),
+            StorageJson.Default.DictionaryStringString);
     }
 }

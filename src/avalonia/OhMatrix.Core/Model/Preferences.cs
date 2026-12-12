@@ -67,4 +67,19 @@ public sealed record Preferences {
 
     /// <summary>The emoji used last, newest first (at most 24): the picker shows them first.</summary>
     public IReadOnlyList<string> RecentEmoji { get; init; } = [];
+
+    /// <summary>The translation services the person added; the keys are kept here, on this device only.</summary>
+    public IReadOnlyList<TranslationProvider> TranslationProviders {
+        get;
+        init;
+    } = [];
+
+    /// <summary>The id of the provider that translates; null is off.</summary>
+    public string? TranslationProviderId { get; init; }
+
+    /// <summary>The language messages are translated into (a language id such as <c>zh-CN</c>); null is not chosen yet.</summary>
+    public string? TranslationTargetLanguage { get; init; }
+
+    /// <summary>The messages on the screen are translated without being asked.</summary>
+    public bool TranslationAutoTranslate { get; init; }
 }
