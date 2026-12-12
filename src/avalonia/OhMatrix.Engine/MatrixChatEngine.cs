@@ -55,6 +55,51 @@ public sealed class MatrixChatEngine : IChatEngine {
         }
     }
 
+    private static readonly HttpClient web = new();
+
+    // The chat list does not carry the pins (the SDK brings them only for a
+    // room it follows), so they are read from the server directly.
+    public async Task<IReadOnlyList<string>?> PinnedEvents(string roomId)
+    {
+        var session = auth.CurrentSession;
+        if (session == null)
+            return null;
+        var url = session.Homeserver.TrimEnd('/') +
+                  "/_matrix/client/v3/rooms/" +
+                  Uri.EscapeDataString(roomId) +
+                  "/state/m.room.pinned_events/";
+        try {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue(
+                    "Bearer", session.AccessToken);
+            using var response = await web.SendAsync(request);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                return [];
+            if (!response.IsSuccessStatusCode)
+                return null;
+            var json = System.Text.Json.Nodes.JsonNode.Parse(
+                await response.Content.ReadAsStringAsync());
+            var list = json?["pinned"] as System.Text.Json.Nodes.JsonArray;
+            if (list == null)
+                return [];
+            var ids = new List<string>();
+            foreach (var node in list) {
+                var id = node?.GetValue<string>();
+                if (id != null)
+                    ids.Add(id);
+            }
+
+            return ids;
+        } catch (Exception e) when (e is HttpRequestException or
+                                        System.Text.Json.JsonException or
+                                        InvalidOperationException or
+                                        FormatException) {
+            logger.Exception("MatrixChatEngine", e);
+            return null;
+        }
+    }
+
     private static async Task<Session> OpenSession(Client client, Room room)
     {
         var timeline = await room.Timeline();

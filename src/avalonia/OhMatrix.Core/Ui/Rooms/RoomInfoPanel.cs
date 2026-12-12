@@ -93,6 +93,37 @@ public sealed partial class RoomInfoPanel : Grid {
     /// </summary>
     public Action? ShowPinned { get; set; }
 
+    /// <summary>The rows of the pinned messages of the open chat and their number; set by the screen that has the chat pane.</summary>
+    public Func<ColorTokens, (Control Rows, int Count)>? PinnedList {
+        get;
+        set;
+    }
+
+    private bool pinnedPage;
+    private bool pinnedDirect;
+
+    /// <summary>The page with the pinned messages is open.</summary>
+    public bool PinnedOpen => pinnedPage;
+
+    /// <summary>
+    /// Opens the page with the pinned messages. From the bar of the chat it is the first page of the dialog (a cross); from the info it
+    /// has a way back.
+    /// </summary>
+    public void OpenPinned(bool direct)
+    {
+        pinnedPage = true;
+        pinnedDirect = direct;
+        viewingRoom = controller.Store.Value.SelectedRoomId;
+        Apply();
+    }
+
+    /// <summary>Goes back from the pinned messages to the info of the chat.</summary>
+    public void LeavePinned()
+    {
+        pinnedPage = false;
+        Apply();
+    }
+
     public ImageViewer Viewer { get; } = new();
 
     private RoomMemberInfo? viewing;
@@ -151,6 +182,7 @@ public sealed partial class RoomInfoPanel : Grid {
         commonUser = null;
         membersPage = false;
         bannedPage = false;
+        pinnedPage = false;
         gallery = false;
     }
 
@@ -872,6 +904,7 @@ public sealed partial class RoomInfoPanel : Grid {
             viewing = null;
             membersPage = false;
             bannedPage = false;
+            pinnedPage = false;
             commonPage = false;
             commonUser = null;
         }
@@ -917,9 +950,24 @@ public sealed partial class RoomInfoPanel : Grid {
             return;
         }
 
+        if (pinnedPage && viewingRoom == room.Id && PinnedList != null) {
+            var (rows, count) = PinnedList(c);
+            var title = $"{controller.T("pinned.title")} · {count}";
+            if (pinnedDirect)
+                FillBar(c, title, Dismiss);
+            else
+                FillBar(c, title, LeavePinned, controller.T("chatInfo"));
+            content.Children.Add(rows);
+            content.Children.Add(new Border {
+                Height = 16
+            });
+            return;
+        }
+
 
         membersPage = false;
         bannedPage = false;
+        pinnedPage = false;
         FillBar(c, controller.T(room.IsDirect ? "userInfo"
             : room.IsSpace ? "spaceInfo" : "groupInfo"), Dismiss);
         content.Children.Add(Head(c, room));

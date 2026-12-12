@@ -27,6 +27,10 @@ public sealed record BubbleParams {
     public string? Formatted { get; init; }
     public Action<string>? OpenLink { get; init; }
     public bool Read { get; init; }
+
+    /// <summary>The message is pinned in the room: a pin goes before the time.</summary>
+    public bool Pinned { get; init; }
+
     public string? ReadLabel { get; init; }
     public Action<FileAttachment>? OpenFile { get; init; }
     public Func<string, Task<LinkPreview?>>? Preview { get; init; }

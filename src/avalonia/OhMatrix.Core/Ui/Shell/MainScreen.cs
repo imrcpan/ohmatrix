@@ -110,13 +110,20 @@ public sealed class MainScreen : Grid {
         profilePage = new ProfilePage(controller);
         themePage = new ThemePage(controller);
         infoPanel = new RoomInfoPanel(controller);
-        // The pinned messages are the list of the chat pane. The dialog goes
-        // first, so that the message can be seen.
-        infoPanel.ShowPinned = () => {
-            controller.OpenRoomInfo(false);
-            (Bounds.Width >= SplitBreakpoint ? wideChat : narrowChat)
-                .OpenPinnedList();
+
+        // The pinned messages are a page of the info dialog, with the rows
+        // of the chat pane.
+        ChatPane ActiveChat() =>
+            Bounds.Width >= SplitBreakpoint ? wideChat : narrowChat;
+
+        infoPanel.PinnedList = c => ActiveChat().PinnedList(c);
+        infoPanel.ShowPinned = () => infoPanel.OpenPinned(false);
+        Action showList = () => {
+            infoPanel.OpenPinned(true);
+            controller.OpenRoomInfo(true);
         };
+        narrowChat.ShowPinnedList = showList;
+        wideChat.ShowPinnedList = showList;
         languagePage = new LanguagePage(controller);
         translationPage = new TranslationPage(controller);
         explorePage = new ExplorePage(controller);

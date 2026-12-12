@@ -72,6 +72,13 @@ public interface IChatSession : IDisposable {
 public interface IChatEngine {
     Task<IChatSession> Open(string roomId);
 
+    /// <summary>
+    /// The ids pinned in a room as the server has them now, oldest first;
+    /// null when this engine cannot tell (the chat list is then used).
+    /// </summary>
+    Task<IReadOnlyList<string>?> PinnedEvents(string roomId) =>
+        Task.FromResult<IReadOnlyList<string>?>(null);
+
     /// <summary>Sends the content of an <c>m.room.message</c> to a room (a forwarded message).</summary>
     Task SendMessageContent(string roomId,
         System.Text.Json.Nodes.JsonObject content);

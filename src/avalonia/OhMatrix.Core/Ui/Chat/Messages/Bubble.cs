@@ -52,6 +52,7 @@ public sealed class Bubble : Border {
     private StackPanel? translation;
     private TextBlock? sender;
     private Icon? mark;
+    private Icon? pin;
     private readonly AudioCard? audio;
 
     /// <summary>
@@ -75,7 +76,7 @@ public sealed class Bubble : Border {
         p.StuckAbove, p.StuckBelow, p.Sending, p.Failed, p.EditedLabel,
         p.Accent, p.Reply, p.Image, p.Pictures, p.File, p.OpenImage,
         p.Formatted, p.OpenLink, p.Read, p.ReadLabel, p.OpenFile, p.Preview,
-        p.Fetch)
+        p.Fetch, p.Pinned)
     {
     }
 
@@ -103,7 +104,8 @@ public sealed class Bubble : Border {
         string? readLabel = null,
         Action<Model.FileAttachment>? openFile = null,
         Func<string, Task<Model.LinkPreview?>>? preview = null,
-        Func<Model.FileAttachment, Task<string?>>? fetch = null
+        Func<Model.FileAttachment, Task<string?>>? fetch = null,
+        bool pinned = false
     )
     {
         const double r = Radius.Bubble;
@@ -500,7 +502,8 @@ public sealed class Bubble : Border {
         }
 
         UpdatePresentation(colors, time, own, senderName, senderId, stuckAbove,
-            stuckBelow, sending, failed, editedLabel, accent, read, readLabel);
+            stuckBelow, sending, failed, editedLabel, accent, read, readLabel,
+            pinned);
     }
 
     /// <summary>Updates presentation without rebuilding content.</summary>
@@ -517,7 +520,8 @@ public sealed class Bubble : Border {
         string? editedLabel = null,
         bool accent = true,
         bool read = false,
-        string? readLabel = null
+        string? readLabel = null,
+        bool pinned = false
     )
     {
         var mine = own && accent && !fileCard;
@@ -546,6 +550,21 @@ public sealed class Bubble : Border {
                 sender.Foreground = new SolidColorBrush(color);
         } else if (sender != null)
             sender.IsVisible = false;
+
+        // A pinned message has a small pin before its time.
+        if (pinned && pin == null) {
+            pin = new Icon {
+                Glyph = "pin",
+                Size = 14,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            metaRow.Children.Insert(0, pin);
+        }
+
+        if (pin != null) {
+            pin.IsVisible = pinned;
+            pin.Color = failed ? new SolidColorBrush(colors.Danger) : metadata;
+        }
 
         var text = (editedLabel == null ? "" : editedLabel + " ") + time;
         metaLabel.Text = text;
@@ -617,6 +636,9 @@ public sealed class Bubble : Border {
         translation = panel;
         stack.Children.Add(panel);
     }
+
+    /// <summary>The pin before the time of a pinned message, or null.</summary>
+    public Icon? PinMark => pin is { IsVisible: true } ? pin : null;
 
     /// <summary>Whether the translation (or its dots) is shown now.</summary>
     public bool HasTranslation => translation != null;

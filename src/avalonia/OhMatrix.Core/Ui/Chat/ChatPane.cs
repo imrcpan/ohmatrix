@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using OhMatrix.Core.Model;
 using OhMatrix.Core.State;
 using OhMatrix.Core.Theming;
@@ -43,7 +44,7 @@ public sealed partial class ChatPane : Grid {
     };
 
     private readonly ItemsControl list = new() {
-        Margin = new Thickness(10, 8)
+        Margin = new Thickness(0, 8)
     };
 
     private readonly ScrollViewer scroller = new() {
@@ -496,6 +497,11 @@ public sealed partial class ChatPane : Grid {
         body.Children.Add(latest);
         searchBar.IsVisible = false;
         pinnedBar.PointerPressed += (_, e) => {
+            // The button for the list takes its own press: the bar is made
+            // again by a jump, and the button would be gone before its click.
+            if (e.Source is Visual v &&
+                v.FindAncestorOfType<IconButton>(true) != null)
+                return;
             e.Handled = true;
             JumpToPinned();
         };
@@ -621,7 +627,7 @@ public sealed partial class ChatPane : Grid {
         scroller.ScrollChanged += (_, e) => OnScroll(e);
         Lifetime.OwnAll(this, actions, groupDialog, languageDialog, emojiPicker,
             attachMenu,
-            deleteDialog, viewer, video, mentionMenu, pinnedDialog, CallPrompt);
+            deleteDialog, viewer, video, mentionMenu, CallPrompt);
         Lifetime.Watch(this, controller, _ => Apply());
         Lifetime.OnRelease(this, Retire);
         SizeChanged += (_, _) => ResizeMessages();
@@ -1333,7 +1339,7 @@ public sealed partial class ChatPane : Grid {
         if (eventId != null) {
             var pinned = PinnedIds().Contains(eventId);
             items.Add(new MenuItem(controller.T(pinned ? "unpin" : "pin"),
-                () => _ = controller.SetMessagePinned(item.Id, !pinned),
+                () => _ = PinMessage(item, !pinned),
                 Icon: "pin"));
         }
 
@@ -1424,9 +1430,75 @@ public sealed partial class ChatPane : Grid {
     public Dialog GroupDialog => groupDialog;
     public Border PinnedBar => pinnedBar;
 
+    // The pinned ids as one value: when it changes the rows on the screen look again, to show or hide their pins.
+    private string PinKey()
+    {
+        return string.Join(",", PinnedIds());
+    }
+
+    private bool IsPinned(TimelineItem item)
+    {
+        return item.EventId != null && PinnedIds().Contains(item.EventId);
+    }
+
+    // The pins of the open room as the server has them (the chat list may
+    // not carry them); asked for again when the list's own differ.
+    private string? pinsRoom;
+    private string? pinsAsked;
+    private IReadOnlyList<string>? serverPins;
+
+    private async Task PinMessage(TimelineItem item, bool pinned)
+    {
+        await controller.SetMessagePinned(item.Id, pinned);
+        ReloadPins();
+    }
+
+    private void AskPins(AppState s)
+    {
+        var roomId = s.SelectedRoomId;
+        if (roomId == null || !s.TimelineReady)
+            return;
+        var key = roomId + "|" + string.Join(",", ListPins(s));
+        if (key == pinsAsked)
+            return;
+        pinsAsked = key;
+        _ = LoadPins(roomId);
+    }
+
+    private async Task LoadPins(string roomId)
+    {
+        var ids = await controller.FetchPinnedIds(roomId);
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => {
+            if (ids == null ||
+                controller.Store.Value.SelectedRoomId != roomId)
+                return;
+            pinsRoom = roomId;
+            serverPins = ids;
+            Rebuild();
+            BuildPinnedBar(ThemeScope.GetColors(this),
+                controller.Store.Value);
+        });
+    }
+
+    /// <summary>Reads the pins of the open room again from the server.</summary>
+    public void ReloadPins()
+    {
+        var roomId = controller.Store.Value.SelectedRoomId;
+        if (roomId != null)
+            _ = LoadPins(roomId);
+    }
+
+    private static IReadOnlyList<string> ListPins(AppState s)
+    {
+        return s.Rooms.FirstOrDefault(r => r.Id == s.SelectedRoomId)
+            ?.PinnedEventIds ?? [];
+    }
+
     private IReadOnlyList<string> PinnedIds()
     {
         var s = controller.Store.Value;
+        if (serverPins != null && pinsRoom == s.SelectedRoomId)
+            return serverPins;
         return s.Rooms.FirstOrDefault(r => r.Id == s.SelectedRoomId)
             ?.PinnedEventIds ?? [];
     }
@@ -1437,13 +1509,17 @@ public sealed partial class ChatPane : Grid {
     /// </summary>
     private void BuildPinnedBar(ColorTokens c, AppState s)
     {
+        AskPins(s);
         var ids = PinnedIds().Reverse().ToList();
         pinnedBar.IsVisible = ids.Count > 0;
         if (ids.Count == 0)
             return;
         pinnedAt = Math.Min(pinnedAt, ids.Count - 1);
         var id = ids[pinnedAt];
-        var item = s.Timeline.FirstOrDefault(i => i.EventId == id);
+        var item = KnownPinned(s, id);
+        // Asked for once the chat has its lines: it may be among them.
+        if (item == null && s.TimelineReady)
+            _ = FillBar(s.SelectedRoomId ?? "", id);
         pinnedBar.Background = new SolidColorBrush(c.Bg);
         pinnedBar.BorderBrush = new SolidColorBrush(c.Separator);
         var grid = new Grid {
@@ -1467,40 +1543,51 @@ public sealed partial class ChatPane : Grid {
         var words = new StackPanel();
         words.Children.Add(new TextBlock {
             Text = ids.Count > 1
-                ? $"{controller.T("pinned.title")} {pinnedAt + 1}/{ids.Count}"
+                ? $"{controller.T("pinned.title")} · {pinnedAt + 1}/{ids.Count}"
                 : controller.T("pinned.title"),
             FontSize = 14,
             FontWeight = Fonts.Bold,
             Foreground = new SolidColorBrush(c.Accent),
         });
-        words.Children.Add(new TextBlock {
-            Text = item == null ? "…" :
-                item.Body.Length > 0 ? item.Body :
-                item.File?.Name ?? item.Image?.FileName ?? "",
-            FontSize = 14,
-            Foreground = new SolidColorBrush(c.TextSecondary),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
+        var gone = item == null &&
+                   pinnedFetches.TryGetValue(id, out var asked) &&
+                   asked.IsCompletedSuccessfully;
+        if (item == null && !gone) {
+            // Not loaded yet: a grey bar that pulses, until the message comes.
+            var wait = new Pulse {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            wait.Children.Add(new SkeletonBlock(160, 13));
+            words.Children.Add(wait);
+        } else if (item == null) {
+            // The server does not have it.
+            words.Children.Add(new TextBlock {
+                Text = controller.T("pinned.unavailable"),
+                FontSize = 14,
+                Foreground = new SolidColorBrush(c.TextSecondary),
+            });
+        } else {
+            words.Children.Add(new TextBlock {
+                Text = PinnedLine(item),
+                FontSize = 14,
+                Foreground = new SolidColorBrush(c.TextSecondary),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+
         Grid.SetColumn(words, 2);
         grid.Children.Add(words);
-        var all = new IconButton("more", controller.T("pinned.all"), 20, 32) {
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        var all =
+            new IconButton("chevronRight", controller.T("pinned.all"), 20, 32) {
+                VerticalAlignment = VerticalAlignment.Center
+            };
         all.Click += (_, _) => OpenPinnedList();
         Grid.SetColumn(all, 3);
         grid.Children.Add(all);
         pinnedBar.Child = grid;
         pinnedBar.Cursor = new Cursor(StandardCursorType.Hand);
     }
-
-    private readonly Dialog pinnedDialog = new() {
-        Glyph = "pin"
-    };
-
-    public Dialog PinnedDialog => pinnedDialog;
-
-    // The pinned messages not among the lines loaded, asked for once each.
-    private readonly HashSet<string> pinnedAsked = [];
 
     // A pinned message in a line or two, as the React Native app shows it:
     // who said it, then the words on one line (at most 200), or "Photo".
@@ -1519,25 +1606,28 @@ public sealed partial class ChatPane : Grid {
             : body;
     }
 
-    /// <summary>All the pinned messages of the chat, newest first, in a dialog; pressing one goes to it (<c>PinnedPage</c>).</summary>
+    /// <summary>
+    /// Asks for the page with all the pinned messages (a page of the info dialog, as <c>PinnedPage</c> is one of the React Native app); set
+    /// by the screen that has the dialog.
+    /// </summary>
+    public Action? ShowPinnedList { get; set; }
+
     public void OpenPinnedList()
     {
-        var window = TopLevel.GetTopLevel(this);
-        if (window == null)
-            return;
-        var c = ThemeScope.GetColors(this);
+        ShowPinnedList?.Invoke();
+    }
+
+    /// <summary>
+    /// The rows of all the pinned messages of the chat, newest first, and how many there are; pressing one closes the dialog and goes
+    /// to the message.
+    /// </summary>
+    public (Control Rows, int Count) PinnedList(ColorTokens c)
+    {
         var ids = PinnedIds().Reverse().ToList();
         var roomId = controller.Store.Value.SelectedRoomId ?? "";
         var rowsList = new StackPanel();
         foreach (var id in ids) {
-            var item =
-                controller.Store.Value.Timeline.FirstOrDefault(i =>
-                    i.EventId == id);
-            var line = new StackPanel {
-                Margin = new Thickness(4, 6),
-                Background = Brushes.Transparent,
-                Cursor = new Cursor(StandardCursorType.Hand)
-            };
+            var item = KnownPinned(controller.Store.Value, id);
             var words = new TextBlock {
                 Text = item == null
                     ? controller.T("pinned.loading")
@@ -1545,50 +1635,117 @@ public sealed partial class ChatPane : Grid {
                 FontSize = 15,
                 Foreground = new SolidColorBrush(c.Text),
                 MaxLines = 2,
+                Margin = new Thickness(0, 6),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            line.Children.Add(words);
+            // A flat row of 40 as in the profile page: the pin, the words, an
+            // arrow; a square tint under the pointer, a stronger one when
+            // pressed.
+            var grid = new Grid {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto")
+            };
+            var pin = new Icon {
+                Glyph = "pin",
+                Size = 18,
+                Color = new SolidColorBrush(c.Accent),
+                Margin = new Thickness(0, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var arrow = new Icon {
+                Glyph = "chevronRight",
+                Size = 18,
+                Color = new SolidColorBrush(c.TextTertiary),
+                Margin = new Thickness(12, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(words, 1);
+            Grid.SetColumn(arrow, 2);
+            grid.Children.Add(pin);
+            grid.Children.Add(words);
+            grid.Children.Add(arrow);
+            var line = new Border {
+                Child = grid,
+                Padding = new Thickness(24, 0),
+                MinHeight = 40,
+                Background = Brushes.Transparent,
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            var hover = new SolidColorBrush(c.Hover);
+            var press = new SolidColorBrush(c.Separator);
+            line.PointerEntered += (_, _) => line.Background = hover;
+            line.PointerExited += (_, _) => line.Background =
+                Brushes.Transparent;
+            line.PointerPressed += (_, e) => {
+                e.Handled = true;
+                line.Background = press;
+                controller.OpenRoomInfo(false);
+                GoToPinned(id);
+            };
             if (item == null)
                 // Not loaded here: asked for once, and the row fills in.
                 _ = FillPinned(roomId, id, words, c);
-            var target = item;
-            line.PointerPressed += (_, e) => {
-                e.Handled = true;
-                pinnedDialog.Close();
-                if (target != null)
-                    ScrollToMessage(target.Id);
-            };
             rowsList.Children.Add(line);
         }
 
-        var close = new TextButton {
-            Title = controller.T("viewer.close")
-        };
-        ThemeScope.SetColors(close, c);
-        close.Click += (_, _) => pinnedDialog.Close();
-        pinnedDialog.Show(window, c,
-            $"{controller.T("pinned.title")} · {ids.Count}",
-            controller.T("pinned.body"),
-            new ScrollViewer {
-                Content = rowsList,
-                MaxHeight = 360
-            }, close);
+        return (rowsList, ids.Count);
     }
 
-    // Asks the server for a pinned message that is not loaded, once, and
-    // shows it in its row when it comes.
+    // The pinned messages that were asked for, by event id: each is asked for once, and kept (null: the server does not have it).
+    private readonly Dictionary<string, Task<TimelineItem?>> pinnedFetches =
+        [];
+
+    // A pinned message that is among the lines loaded, or was asked for and has come.
+    private TimelineItem? KnownPinned(AppState s, string id)
+    {
+        var loaded = s.Timeline.FirstOrDefault(i => i.EventId == id);
+        if (loaded != null)
+            return loaded;
+        return pinnedFetches.TryGetValue(id, out var fetch) &&
+               fetch.IsCompletedSuccessfully
+            ? fetch.Result
+            : null;
+    }
+
+    private Task<TimelineItem?> FetchPinned(string roomId, string id)
+    {
+        if (!pinnedFetches.TryGetValue(id, out var fetch)) {
+            fetch = controller.FetchPinned(roomId, id);
+            pinnedFetches[id] = fetch;
+        }
+
+        return fetch;
+    }
+
+    // Shows the message of the bar when it comes.
+    private async Task FillBar(string roomId, string id)
+    {
+        if (pinnedFetches.ContainsKey(id))
+            return;
+        await FetchPinned(roomId, id);
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            BuildPinnedBar(ThemeScope.GetColors(this),
+                controller.Store.Value));
+    }
+
+    // Shows a pinned message that is not loaded in its row of the list when it comes.
     private async Task FillPinned(string roomId, string id, TextBlock words,
         ColorTokens c)
     {
-        if (!pinnedAsked.Add(id))
-            return;
-        var item = await controller.FetchPinned(roomId, id);
+        var item = await FetchPinned(roomId, id);
         Avalonia.Threading.Dispatcher.UIThread.Post(() => {
             words.Text = item == null
                 ? controller.T("pinned.unavailable")
                 : PinnedLine(item);
         });
+    }
+
+    // Goes to a pinned message and marks it for a moment, reading older
+    // history first when it is not loaded, as a search result does.
+    private void GoToPinned(string id)
+    {
+        _ = Reveal(id);
     }
 
     /// <summary>Goes to the pinned message shown, and moves the bar on to the next one.</summary>
@@ -1598,11 +1755,7 @@ public sealed partial class ChatPane : Grid {
         if (ids.Count == 0)
             return;
         var id = ids[Math.Min(pinnedAt, ids.Count - 1)];
-        var item =
-            controller.Store.Value.Timeline.FirstOrDefault(i =>
-                i.EventId == id);
-        if (item != null)
-            ScrollToMessage(item.Id);
+        GoToPinned(id);
         pinnedAt = (pinnedAt + 1) % ids.Count;
         BuildPinnedBar(ThemeScope.GetColors(this), controller.Store.Value);
     }

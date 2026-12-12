@@ -1244,11 +1244,29 @@ public sealed class AppController(
     }
 
     /// <summary>Pins a message of the open chat, or takes the pin away.</summary>
-    public Task SetMessagePinned(string itemId, bool pinned)
+    public async Task SetMessagePinned(string itemId, bool pinned)
     {
-        return chat == null
-            ? Task.CompletedTask
-            : chat.SetPinned(itemId, pinned);
+        if (chat == null)
+            return;
+        try {
+            await chat.SetPinned(itemId, pinned);
+        } catch (Exception e) {
+            Ops.Fail("pin message", e, itemId);
+            ShowNotice(e.Message, NoticeKind.Error);
+        }
+    }
+
+    /// <summary>The ids pinned in a room now; null when not known.</summary>
+    public async Task<IReadOnlyList<string>?> FetchPinnedIds(string roomId)
+    {
+        if (chats == null)
+            return null;
+        try {
+            return await chats.PinnedEvents(roomId);
+        } catch (Exception e) {
+            logger.Exception("AppController", e);
+            return null;
+        }
     }
 
     /// <summary>

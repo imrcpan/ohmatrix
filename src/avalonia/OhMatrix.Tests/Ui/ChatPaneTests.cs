@@ -2577,7 +2577,57 @@ public partial class ChatPaneTests {
         Assert.Contains("Ann: Remember the budget", texts);
         // Asked for once, from the room's session.
         Assert.Equal(1, engine.Opened.Sum(o => o.Fetches));
-        pane.PinnedDialog.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task The_pinned_bar_fetches_a_pin_that_is_not_loaded()
+    {
+        var (_, controller, engine, screen) = await Open("light", 1000);
+        controller.SelectRoom("!g");
+        await Task.Delay(50);
+        var pane = FindPane(screen);
+        engine.Old["$old"] = new TimelineItem {
+            Id = "$old",
+            EventId = "$old",
+            SenderName = "Ann",
+            Body = "Remember   the\n\nbudget",
+        };
+        controller.Store.Update(s => s with {
+            Rooms = s.Rooms.Select(r => r.Id == "!g"
+                ? r with {
+                    PinnedEventIds = ["$gone", "$old"]
+                }
+                : r).ToList(),
+        });
+        Dispatcher.UIThread.RunJobs();
+
+        string Text()
+        {
+            return string.Join("|",
+                pane.PinnedBar.GetVisualDescendants().OfType<TextBlock>()
+                    .Select(t => t.Text));
+        }
+
+        for (var i = 0;
+             i < 50 && !Text().Contains("Ann: Remember the budget");
+             i++) {
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        // The newest first, with the sender, on one line; asked for once.
+        Assert.Contains("Pinned messages · 1/2", Text());
+        Assert.Contains("Ann: Remember the budget", Text());
+        Assert.Equal(1, engine.Opened.Sum(o => o.Fetches));
+        // The next one is not on the server: the bar says so.
+        pane.JumpToPinned();
+        for (var i = 0; i < 50 && !Text().Contains("not available"); i++) {
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        Assert.Contains("Pinned messages · 2/2", Text());
+        Assert.DoesNotContain("Ann:", Text());
     }
 
     [AvaloniaFact]
@@ -2588,8 +2638,7 @@ public partial class ChatPaneTests {
         await Task.Delay(50);
         var pane = FindPane(screen);
         pane.OpenPinnedList();
-        Assert.True(pane.PinnedDialog.IsOpen);
-        pane.PinnedDialog.Close();
+        Assert.True(controller.Store.Value.RoomInfoOpen);
     }
 
     [AvaloniaFact]
@@ -4097,14 +4146,17 @@ public partial class ChatPaneTests {
                     .Select(t => t.Text));
         }
 
-        Assert.Contains("Pinned messages 1/2", Text());
+        Assert.Contains("Pinned messages · 1/2", Text());
         Assert.Contains("Yes!", Text());
+        // The pinned messages carry a pin in their bubbles.
+        Assert.NotEmpty(pane.Messages.GetVisualDescendants().OfType<Bubble>()
+            .Where(b => b.PinMark != null));
         Save(window, "pinned");
         pane.JumpToPinned();
-        Assert.Contains("Pinned messages 2/2", Text());
+        Assert.Contains("Pinned messages · 2/2", Text());
         Assert.Contains("Are we still on for the demo", Text());
         pane.JumpToPinned();
-        Assert.Contains("Pinned messages 1/2", Text());
+        Assert.Contains("Pinned messages · 1/2", Text());
         var target = controller.Store.Value.Timeline.First(i => i.Id == "4");
         Assert.Null(target.EventId);
         await controller.SetMessagePinned("3", false);

@@ -30,7 +30,12 @@ public sealed partial class ChatPane {
     }
 
     private sealed class MessageView {
-        public readonly Border Root = new();
+        // The 10 at each side belongs to the row, so that its tint reaches
+        // the edges of the chat.
+        public readonly Border Root = new() {
+            Padding = new Thickness(10, 0)
+        };
+
         public Border? Frame;
         public StackPanel? Column;
         public Bubble? Bubble;
@@ -46,6 +51,7 @@ public sealed partial class ChatPane {
         public int Presentation = -1;
         public bool Selecting;
         public bool Chosen;
+        public bool Pinned;
     }
 
     private readonly ObservableCollection<MessageEntry> messageEntries = [];
@@ -58,6 +64,7 @@ public sealed partial class ChatPane {
     private int messageFont = -1;
     private string? messageLocale;
     private bool messageAccent;
+    private string? messagePins;
     private string? messageTranslation;
     private bool messageGroup;
     private DateTime messageDay;
@@ -164,6 +171,7 @@ public sealed partial class ChatPane {
                messageLocale != state.Locale ||
                messageFont != Fonts.Version ||
                messageAccent != state.Prefs.OwnBubbleAccent ||
+               messagePins != PinKey() ||
                messageTranslation != TranslationKey(state.Prefs) ||
                messageGroup != IsGroup(state) ||
                !ReferenceEquals(indexedMembers, state.Details?.Members) ||
@@ -199,6 +207,8 @@ public sealed partial class ChatPane {
                 : null;
             var presentation = MessagePresentationChanged(state, colors);
             if (roomChanged) {
+                // The bar of the pinned messages starts at the newest again.
+                pinnedAt = 0;
                 roomVersion++;
                 ClearRevealNotice();
                 scrollVersion++;
@@ -233,6 +243,7 @@ public sealed partial class ChatPane {
             messageLocale = state.Locale;
             messageFont = Fonts.Version;
             messageAccent = state.Prefs.OwnBubbleAccent;
+            messagePins = PinKey();
             messageTranslation = TranslationKey(state.Prefs);
             messageGroup = IsGroup(state);
             messageDay = time.GetUtcNow().LocalDateTime.Date;
@@ -422,7 +433,9 @@ public sealed partial class ChatPane {
         }
 
         var contentChanged = old == null || !SameContent(old, item);
+        var pinned = IsPinned(item);
         var appearance = contentChanged || presentation || old == null ||
+                         view.Pinned != pinned ||
                          !SameMetadata(old, item) ||
                          view.StickAbove != entry.StickAbove ||
                          view.StickBelow != entry.StickBelow ||
@@ -452,7 +465,7 @@ public sealed partial class ChatPane {
                 item.SenderId, entry.StickAbove, entry.StickBelow,
                 item.Sending, item.Failed,
                 item.Edited ? controller.T("edited") : null, messageAccent,
-                item.Read, ReadLabel(item));
+                item.Read, ReadLabel(item), pinned);
         }
 
         var column = view.Column!;
@@ -481,6 +494,7 @@ public sealed partial class ChatPane {
         view.Below = entry.Below;
         view.StickAbove = entry.StickAbove;
         view.StickBelow = entry.StickBelow;
+        view.Pinned = pinned;
         view.Presentation = presentationVersion;
         AutoTranslate(entry);
     }
@@ -513,6 +527,7 @@ public sealed partial class ChatPane {
             OpenImage = image => OpenViewer(entry.Item, image),
             Formatted = item.FormattedBody,
             Read = item.Read,
+            Pinned = IsPinned(item),
             ReadLabel = ReadLabel(item),
             OpenFile = OpenFile,
             Preview = controller.LinkPreview,
@@ -587,10 +602,7 @@ public sealed partial class ChatPane {
         view.Selecting = Selecting;
         view.Chosen = chosen.Contains(entry.Item.Id);
         var selected = Selecting && view.Chosen;
-        view.Root.Background = selected
-            ? new SolidColorBrush(Color.FromArgb(46, colors.Accent.R,
-                colors.Accent.G, colors.Accent.B))
-            : Brushes.Transparent;
+        ShadeRow(entry, selected, colors);
         view.Root.Cursor = Selecting
             ? new Cursor(StandardCursorType.Hand)
             : null;
@@ -621,6 +633,28 @@ public sealed partial class ChatPane {
     private IBrush? currentRing;
     private IBrush? matchRing;
 
+    // The whole row, edge to edge, is tinted with the accent: for a chosen
+    // message, and for a message that was jumped to (as the React Native
+    // app does). The jumped-to row also grows by 4 above and below, so the
+    // tint reaches past the bubble; the gap above the message stays outside
+    // the tint.
+    private void ShadeRow(MessageEntry entry, bool chosen, ColorTokens colors)
+    {
+        var view = entry.View!;
+        var found = entry.Item.Id == highlightId;
+        view.Root.Background = chosen || found
+            ? new SolidColorBrush(Color.FromArgb(chosen ? (byte)46 : (byte)56,
+                colors.Accent.R, colors.Accent.G, colors.Accent.B))
+            : Brushes.Transparent;
+        if (view.Column == null)
+            return;
+        var gap = entry.NewSender ? 6 : 2;
+        view.Root.Padding = found ? new Thickness(10, 4) : new Thickness(10, 0);
+        view.Root.Margin =
+            found ? new Thickness(0, gap, 0, 0) : new Thickness(0);
+        view.Column.Margin = new Thickness(0, found ? 0 : gap, 0, 0);
+    }
+
     private void PaintMessage(string id, Border frame, ColorTokens colors)
     {
         if (!Equals(ringColors, colors)) {
@@ -630,7 +664,10 @@ public sealed partial class ChatPane {
         }
 
         var match = matchAt.GetValueOrDefault(id, -1);
-        frame.BorderBrush = id == highlightId || match >= 0 && match == current
+        if (messagesById.TryGetValue(id, out var entry) &&
+            entry.View != null)
+            ShadeRow(entry, Selecting && entry.View.Chosen, colors);
+        frame.BorderBrush = match >= 0 && match == current
             ? currentRing
             : match >= 0
                 ? matchRing
