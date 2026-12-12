@@ -11,6 +11,11 @@
         <ImplicitUsings>enable</ImplicitUsings>
     </PropertyGroup>
 
+    <!-- On Windows the app has a window and no console: WinExe starts without a black console window behind it. -->
+    <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+        <OutputType>WinExe</OutputType>
+    </PropertyGroup>
+
     <!-- Debug runs on the JIT so that building and running stay fast; only Release is AOT. -->
     <PropertyGroup Condition="'$(Configuration)' == 'Release'">
         <PublishAot>true</PublishAot>

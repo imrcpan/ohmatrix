@@ -1,6 +1,6 @@
 name: publish
 
-# Releases the Android APKs (all ABIs, signed with the release key), the web app, and the Tauri desktop app for Linux, Windows and macOS (x86_64 and aarch64 of each). The tag is passed in by hand: v1.2.3 or 1.2.3, the same.
+# Releases the Android APKs (all ABIs, signed with the release key), the web app, and the desktop app (src/avalonia, Native AOT) for Linux, Windows and macOS (x86_64 and aarch64 of each). The tag is passed in by hand: v1.2.3 or 1.2.3, the same.
 # The text of the release is the section `## [1.2.3]` of CHANGELOG.md, which has to be in the commit this runs on (see scripts/release-notes.sh).
 on:
   workflow_dispatch:
@@ -105,9 +105,9 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  linux_tauri:
+  linux:
     needs: check
-    # The window links against the machine's own WebKitGTK, so each architecture is built on a machine of its own kind (not cross-built).
+    # Native AOT does not cross build for Linux, so each architecture is built on a machine of its own kind.
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -122,17 +122,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
       - name: Build the .deb, the .rpm and the AppImage
-        run: scripts/build-linux-tauri-${{ matrix.arch }}.sh --version "$VERSION" --release-dir "$RUNNER_TEMP/release"
+        run: scripts/build-linux-${{ matrix.arch }}.sh --version "$VERSION" --release-dir "$RUNNER_TEMP/release"
       - name: Hand the packages to the release job
         uses: actions/upload-artifact@v7
         with:
-          name: linux_tauri_${{ matrix.arch }}
-          path: ${{ runner.temp }}/release/linux_tauri/*
+          name: linux_${{ matrix.arch }}
+          path: ${{ runner.temp }}/release/linux/*
           retention-days: 1
           compression-level: 0
 
-  win_tauri:
+  win:
     needs: check
     runs-on: windows-latest
     env:
@@ -144,16 +149,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
       # Both are built on this x64 runner: the ARM64 one is a cross build (the script adds the Visual Studio ARM64 tools if the image lacks them),
-      # and it checks that the program inside the installer is for the CPU asked for.
+      # and it checks that the program inside is for the CPU asked for.
       - name: Build the installer
         shell: pwsh
-        run: scripts/build-win-tauri-${{ matrix.arch }}.ps1 -Version $env:VERSION -ReleaseDir "$env:RUNNER_TEMP/release"
+        run: scripts/build-win-${{ matrix.arch }}.ps1 -Version $env:VERSION -ReleaseDir "$env:RUNNER_TEMP/release"
       - name: Hand the installer to the release job
         uses: actions/upload-artifact@v7
         with:
-          name: win_tauri_${{ matrix.arch }}
-          path: ${{ runner.temp }}/release/win_tauri/*.exe
+          name: win_${{ matrix.arch }}
+          path: ${{ runner.temp }}/release/win/*.exe
           retention-days: 1
           compression-level: 0
 
@@ -169,13 +179,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
       - name: Build the disk image
-        run: scripts/build-mac-tauri-x86_64.sh --version "$VERSION" --release-dir "$RUNNER_TEMP/release"
+        run: scripts/build-mac-x86_64.sh --version "$VERSION" --release-dir "$RUNNER_TEMP/release"
       - name: Hand the disk image to the release job
         uses: actions/upload-artifact@v7
         with:
-          name: mac_tauri_x86_64
-          path: ${{ runner.temp }}/release/mac_tauri/*.dmg
+          name: mac_x86_64
+          path: ${{ runner.temp }}/release/mac/*.dmg
           retention-days: 1
           compression-level: 0
 
@@ -188,13 +203,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+          dotnet-quality: preview
       - name: Build the disk image
-        run: scripts/build-mac-tauri-aarch64.sh --version "$VERSION" --release-dir "$RUNNER_TEMP/release"
+        run: scripts/build-mac-aarch64.sh --version "$VERSION" --release-dir "$RUNNER_TEMP/release"
       - name: Hand the disk image to the release job
         uses: actions/upload-artifact@v7
         with:
-          name: mac_tauri_aarch64
-          path: ${{ runner.temp }}/release/mac_tauri/*.dmg
+          name: mac_aarch64
+          path: ${{ runner.temp }}/release/mac/*.dmg
           retention-days: 1
           compression-level: 0
 
@@ -239,7 +259,7 @@ jobs:
           compression-level: 0
 
   release:
-    needs: [check, sign-android, web, linux_tauri, win_tauri, mac_x86_64, mac_aarch64]
+    needs: [check, sign-android, web, linux, win, mac_x86_64, mac_aarch64]
     # Runs after the builds even when a macOS architecture was left out (its job is then not all skipped, just its steps). A job that
     # failed or was cancelled still stops the release.
     if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
@@ -258,7 +278,7 @@ jobs:
       - name: Download everything to publish
         uses: actions/download-artifact@v8
         with:
-          pattern: "{apk-signed,web,linux_tauri_*,win_tauri_*,mac_tauri_*}"
+          pattern: "{apk-signed,web,linux_*,win_*,mac_*}"
           path: ${{ runner.temp }}/out
           merge-multiple: true
       - name: Checksums

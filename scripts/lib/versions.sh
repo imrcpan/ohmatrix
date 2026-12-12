@@ -31,12 +31,16 @@ ANDROID_NDK=27.1.12297006
 ANDROID_PLATFORM=35
 ANDROID_BUILD_TOOLS=35.0.0
 
-# Packages from the distribution. Every build needs the first group; the Android side needs the second, the Tauri window the third.
+# Packages from the distribution. Every build needs the first group; the Android side needs the second, the desktop app on Linux the third.
 APT_BASE=(ca-certificates curl git unzip xz-utils)
 APT_ANDROID=(build-essential cmake pkg-config zip protobuf-compiler libssl-dev python3 perl clang lld ninja-build)
-# The Tauri window on Linux: the compiler, the system web view and toolkit it is built against, the tray icon library (the packager looks it up
-# with pkg-config), and what the packages are made with.
-APT_TAURI=(build-essential pkg-config file patchelf libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libssl-dev libayatana-appindicator3-dev xdg-utils)
+# The desktop app on Linux: what Native AOT links with (clang, zlib), what the Matrix SDK library is built with (the compiler, cmake,
+# protobuf, openssl), and what the packages are made with (dpkg-deb, rpmbuild, file for the AppImage).
+APT_DESKTOP=(build-essential clang zlib1g-dev cmake pkg-config protobuf-compiler libssl-dev perl python3 dpkg-dev fakeroot rpm file desktop-file-utils)
+# What makes an AppImage, from its release page (https://github.com/AppImage/appimagetool/releases): the same file name for each CPU.
+APPIMAGETOOL_VERSION=1.9.0
+APPIMAGETOOL_SHA256_x86_64=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1
+APPIMAGETOOL_SHA256_aarch64=04f45ea45b5aa07bb2b071aed9dbf7a5185d3953b11b47358c1311f11ea94a96
 
 # ABI (as the Android build and ubrn.yaml name it) -> Rust target.
 rust_target_of() {
@@ -49,12 +53,19 @@ rust_target_of() {
   esac
 }
 
-# Linux CPU (what `uname -m` says) -> Rust target of the Tauri window. A window is built on a machine of its own architecture: the web view
-# it is linked against comes from that machine's system packages.
-tauri_rust_target_of() {
+# Linux CPU (what `uname -m` says) -> Rust target of the desktop app and its .NET runtime id. Native AOT does not cross build on Linux, so
+# the app is built on a machine of its own architecture.
+desktop_rust_target_of() {
   case "$1" in
     x86_64) echo x86_64-unknown-linux-gnu ;;
     aarch64) echo aarch64-unknown-linux-gnu ;;
+    *) return 1 ;;
+  esac
+}
+desktop_rid_of() {
+  case "$1" in
+    x86_64) echo linux-x64 ;;
+    aarch64) echo linux-arm64 ;;
     *) return 1 ;;
   esac
 }

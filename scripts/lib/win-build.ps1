@@ -1,7 +1,7 @@
 #Requires -Version 7
-# Run by build-win-tauri-<arch>.ps1, which gives the CPU the installer is for. The build itself is on a x64 machine for both: Rust and the
-# MSVC tools build for the other CPU as well (a cross build), and the NSIS installer is made the same way for each. The result is checked: the
-# program inside has to be for the CPU asked for.
+# Run by build-win-<arch>.ps1, which gives the CPU the installer is for. The build itself is on a x64 machine for both: Rust, Native AOT and
+# the MSVC tools build for the other CPU as well (a cross build), and the Inno Setup installer is made the same way for each. The result is
+# checked: the program inside has to be for the CPU asked for.
 param(
   [Parameter(Mandatory)][ValidateSet("x86_64", "aarch64")][string]$Arch,
   [string]$Version,
@@ -30,7 +30,7 @@ $pinned = @{}
 foreach ($line in Get-Content (Join-Path $PSScriptRoot "versions.sh")) {
   if ($line -match '^([A-Z_]+)=([^\s#]+)') { $pinned[$Matches[1]] = $Matches[2] }
 }
-foreach ($k in "NODE_VERSION", "NODE_MIN_MAJOR", "PNPM_VERSION", "RUST_TOOLCHAIN") { if (-not $pinned[$k]) { Die "$k is not in lib/versions.sh" } }
+foreach ($k in "NODE_VERSION", "NODE_MIN_MAJOR", "PNPM_VERSION", "RUST_TOOLCHAIN", "RUST_RELEASE_PROFILE", "RUST_RELEASE_CODEGEN_UNITS") { if (-not $pinned[$k]) { Die "$k is not in lib/versions.sh" } }
 
 if (-not $IsWindows) { Die "this builds the Windows installer and must run on Windows (this is $([Environment]::OSVersion.Platform))" }
 if (-not $Check) {
@@ -38,6 +38,7 @@ if (-not $Check) {
   if ($Version -notmatch '^\d+\.\d+\.\d+$') { Die "the version must look like 1.2.3, not '$Version'" }
 }
 $triple = @{ x86_64 = "x86_64-pc-windows-msvc"; aarch64 = "aarch64-pc-windows-msvc" }[$Arch]
+$rid = @{ x86_64 = "win-x64"; aarch64 = "win-arm64" }[$Arch]
 $machine = @{ x86_64 = 0x8664; aarch64 = 0xAA64 }[$Arch] # the CPU field of a program's header
 $hostCpu = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
 $hostTriple = if ($hostCpu -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
@@ -122,6 +123,34 @@ foreach ($component in $msvcComponents) {
   Ok "added $component"
 }
 
+# The .NET SDK builds the app (Native AOT); it is not installed here.
+$dotnetOk = $false
+if (Have dotnet) { $dotnetOk = [version](((dotnet --version) -split '-')[0]) -ge [version]"11.0.0" }
+if ($dotnetOk) { Ok "dotnet $(dotnet --version)" } else { Missing "the .NET SDK 11 (https://dotnet.microsoft.com/download/dotnet/11.0; not installed by this script)" }
+
+# bash (the one of Git for Windows) runs src/rust/build-native.sh, which builds the Matrix SDK library.
+$bash = (Get-Command bash -ErrorAction SilentlyContinue).Source
+foreach ($candidate in @("$env:ProgramFiles/Git/bin/bash.exe", "$env:ProgramFiles/Git/usr/bin/bash.exe")) { if (-not $bash -and (Test-Path $candidate)) { $bash = $candidate } }
+if ($bash) { Ok "bash ($bash)" } else { Missing "bash (Git for Windows)" }
+
+# Inno Setup makes the installer. A machine that has none gets it from Chocolatey (the runners of GitHub have it).
+function Find-Inno {
+  $found = Get-Command iscc -ErrorAction SilentlyContinue
+  if ($found) { return $found.Source }
+  foreach ($dir in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, "$env:LOCALAPPDATA/Programs")) {
+    $candidate = Join-Path $dir "Inno Setup 6/ISCC.exe"
+    if (Test-Path $candidate) { return $candidate }
+  }
+  return $null
+}
+$iscc = Find-Inno
+if (-not $iscc -and -not $SkipSetup -and -not $Check -and (Have choco)) {
+  Note "installing Inno Setup"
+  choco install innosetup -y --no-progress | Out-Null
+  $iscc = Find-Inno
+}
+if ($iscc) { Ok "Inno Setup ($iscc)" } else { Missing "Inno Setup (choco install innosetup)" }
+
 if ($Check) {
   Step "result"
   if ($missing -eq 0) { Ok "everything is in place"; exit 0 }
@@ -129,7 +158,7 @@ if ($Check) {
   exit 1
 }
 if ($missing -gt 0) { Die "$missing thing(s) missing (run without -SkipSetup to install them)" }
-foreach ($tool in "node", "pnpm", "cargo") { if (-not (Have $tool)) { Die "$tool is needed (run without -SkipSetup)" } }
+foreach ($tool in "node", "pnpm", "cargo", "dotnet") { if (-not (Have $tool)) { Die "$tool is needed (run without -SkipSetup)" } }
 
 function Run([string]$label, [scriptblock]$block) {
   Step $label
@@ -139,35 +168,89 @@ function Run([string]$label, [scriptblock]$block) {
 }
 
 Set-Location $root
-# CI=true, not 1: the tauri command line takes only true or false.
-$env:CI = "true"
 $env:RUSTUP_TOOLCHAIN = $pinned.RUST_TOOLCHAIN
-$env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $out "cargo-target-win-tauri" }
-# The version goes into the installer (tauri's own setting) and into the JavaScript (Settings shows it).
-$env:VITE_APP_VERSION = $Version
-$config = Join-Path $out "tauri-version.json"
-Set-Content -Path $config -Value "{`"version`":`"$Version`"}" -Encoding ascii
+$env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $out "cargo-target-desktop" }
+# One codegen unit, as for the Android library: the whole crate is optimised at once, so the library is smaller.
+$env:CARGO_PROFILE_DIST_CODEGEN_UNITS = $pinned.RUST_RELEASE_CODEGEN_UNITS
+$icons = Join-Path $out "icons"
+$publish = Join-Path $out "avalonia-publish-$Arch"
 
 Run "install dependencies" { pnpm install --frozen-lockfile --filter '@ohmatrix/tauri...' }
-Run "app icon from logo/colorful/1.svg" { pnpm --filter '@ohmatrix/tauri' icons }
-Run "Tauri build ($Arch, nsis)" { pnpm --filter '@ohmatrix/tauri' exec tauri build --target $triple --bundles nsis --config $config }
+Run "app icon from logo/colorful/1.svg" { node src/apps/tauri/scripts/makeIcons.mjs $icons }
 
-Step "collect the result"
-$built = Get-ChildItem (Join-Path $env:CARGO_TARGET_DIR "$triple/release/bundle/nsis") -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $built) { Die "tauri finished but there is no installer in $env:CARGO_TARGET_DIR/$triple/release/bundle/nsis" }
-if ($built.Name -notlike "*$Version*") { Die "$($built.Name) does not carry the version $Version" }
+# The library of the SDK for the target, and its bindings, into src/avalonia/OhMatrix.MatrixSdk/native. What an earlier build for another
+# target left there is taken away first: the project copies every library it finds.
+$native = Join-Path $root "src/avalonia/OhMatrix.MatrixSdk/native"
+Get-ChildItem $native -Include "*.so", "*.dylib", "*.dll" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+Run "Matrix SDK library ($Arch, $($pinned.RUST_RELEASE_PROFILE))" {
+  & $bash (Join-Path $root "src/rust/build-native.sh").Replace("\", "/") --profile $pinned.RUST_RELEASE_PROFILE --target $triple --work (Join-Path $out "sdk-native-$Arch").Replace("\", "/")
+}
 
-# The program the installer puts in place has to be for the CPU asked for (its header says which: a PE file's machine field).
-$exe = Join-Path $env:CARGO_TARGET_DIR "$triple/release/ohmatrix-tauri.exe"
-$bytes = [IO.File]::ReadAllBytes($exe)
-$cpu = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
-if ($cpu -ne $machine) { Die ("ohmatrix-tauri.exe is for CPU 0x{0:X4}, not for $Arch (0x{1:X4})" -f $cpu, $machine) }
-Ok "ohmatrix-tauri.exe is a $Arch program"
+Remove-Item $publish -Recurse -Force -ErrorAction SilentlyContinue
+Run "publish the app ($rid, Native AOT)" {
+  Push-Location (Join-Path $root "src/avalonia")
+  try { dotnet publish OhMatrix.Desktop -c Release -r $rid "-p:Version=$Version" -p:DebugType=none -p:GenerateDocumentationFile=false -o $publish }
+  finally { Pop-Location }
+}
+Get-ChildItem $publish -File | Where-Object { $_.Extension -in ".pdb", ".xml" } | Remove-Item -Force
+$exe = Join-Path $publish "OhMatrix.Desktop.exe"
+if (-not (Test-Path $exe)) { Die "dotnet publish finished but there is no program in $publish" }
+if (-not (Test-Path (Join-Path $publish "matrix_sdk_ffi.dll"))) { Die "the Matrix SDK library is not in $publish" }
 
-$dir = Join-Path $ReleaseDir "win_tauri"
+# The program has to be for the CPU asked for (its header says which: a PE file's machine field).
+function Machine-Of([string]$file) {
+  $bytes = [IO.File]::ReadAllBytes($file)
+  return [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+}
+foreach ($file in "OhMatrix.Desktop.exe", "matrix_sdk_ffi.dll") {
+  $cpu = Machine-Of (Join-Path $publish $file)
+  if ($cpu -ne $machine) { Die ("$file is for CPU 0x{0:X4}, not for $Arch (0x{1:X4})" -f $cpu, $machine) }
+}
+Ok "the program and the Matrix SDK library are $Arch programs"
+
+Step "the installer"
+$dir = Join-Path $ReleaseDir "win"
 New-Item -ItemType Directory -Force $dir | Out-Null
-$target = Join-Path $dir "OhMatrix_win_tauri_${Version}_$Arch.exe"
-Copy-Item $built.FullName $target -Force
+$base = "OhMatrix_win_${Version}_$Arch"
+$allowed = if ($Arch -eq "aarch64") { "arm64" } else { "x64compatible" }
+$script = Join-Path $out "ohmatrix-$Arch.iss"
+# Per user, as the old installer was: no administrator is asked for, and the program goes to the person's own Programs folder.
+@"
+[Setup]
+AppId={{B6A2D3C4-5E1F-4A7B-9C8D-0E1F2A3B4C5D}
+AppName=OhMatrix
+AppVersion=$Version
+AppPublisher=OhMatrix
+DefaultDirName={autopf}\OhMatrix
+DefaultGroupName=OhMatrix
+PrivilegesRequired=lowest
+ArchitecturesAllowed=$allowed
+ArchitecturesInstallIn64BitMode=$allowed
+OutputDir=$dir
+OutputBaseFilename=$base
+SetupIconFile=$icons\icon.ico
+UninstallDisplayIcon={app}\OhMatrix.Desktop.exe
+Compression=lzma2
+SolidCompression=yes
+DisableProgramGroupPage=yes
+WizardStyle=modern
+
+[Files]
+Source: "$publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+
+[Icons]
+Name: "{group}\OhMatrix"; Filename: "{app}\OhMatrix.Desktop.exe"
+Name: "{autodesktop}\OhMatrix"; Filename: "{app}\OhMatrix.Desktop.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop icon"; Flags: unchecked
+
+[Run]
+Filename: "{app}\OhMatrix.Desktop.exe"; Description: "Start OhMatrix"; Flags: nowait postinstall skipifsilent
+"@ | Set-Content -Path $script -Encoding utf8
+Run "Inno Setup ($Arch)" { & $iscc /Q $script }
+$target = Join-Path $dir "$base.exe"
+if (-not (Test-Path $target)) { Die "Inno Setup finished but there is no $target" }
 Ok ("{0} ({1:N1} MB, sha256 {2})" -f $target, ((Get-Item $target).Length / 1MB), (Get-FileHash $target -Algorithm SHA256).Hash.ToLower())
 Step "done"
 exit 0
