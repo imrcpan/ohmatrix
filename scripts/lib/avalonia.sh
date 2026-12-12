@@ -31,7 +31,9 @@ avalonia_publish() {
     -p:DebugType=none -p:GenerateDocumentationFile=false -o "$AVALONIA_PUBLISH_DIR")
   [ -x "$AVALONIA_PUBLISH_DIR/OhMatrix.Desktop" ] || die "dotnet publish finished but there is no program in $AVALONIA_PUBLISH_DIR"
   # What belongs in the package: the program and its libraries, not the symbol files.
-  find "$AVALONIA_PUBLISH_DIR" -maxdepth 1 -type f \( -name '*.dbg' -o -name '*.pdb' -o -name '*.xml' -o -name '*.dSYM' \) -delete
+  find "$AVALONIA_PUBLISH_DIR" -maxdepth 1 -type f \( -name '*.dbg' -o -name '*.pdb' -o -name '*.xml' \) -delete
+  # macOS keeps the symbols in a folder (OhMatrix.Desktop.dSYM), not a file.
+  find "$AVALONIA_PUBLISH_DIR" -maxdepth 1 -type d -name '*.dSYM' -exec rm -rf {} +
   [ -f "$AVALONIA_PUBLISH_DIR/libmatrix_sdk_ffi.so" ] || [ -f "$AVALONIA_PUBLISH_DIR/libmatrix_sdk_ffi.dylib" ] ||
     die "the Matrix SDK library is not in $AVALONIA_PUBLISH_DIR"
 }
