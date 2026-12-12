@@ -7,7 +7,7 @@ import { totalUnread, type AccountManager, type AppController } from "@ohmatrix/
  *   /profile, /settings, /sessions, /accounts, /theme, /appIcon, /advanced, /encryption, /logs   left-pane pages  (with a chat open: /chat/<roomId>?panel=profile|settings|sessions)
  * Room ids keep their `!` and `:` readable.
  */
-export type Page = "chats" | "profile" | "settings" | "sessions" | "accounts" | "theme" | "appIcon" | "advanced" | "encryption" | "logs";
+export type Page = "chats" | "profile" | "settings" | "sessions" | "accounts" | "theme" | "appIcon" | "advanced" | "encryption" | "logs" | "translation";
 export interface Route {
   page: Page;
   room: string | null;

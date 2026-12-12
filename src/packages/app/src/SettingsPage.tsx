@@ -66,6 +66,12 @@ export function SettingsPage() {
   // For now only on Android: the APK itself is opened (the browser downloads it and the system offers to install it), or the page of the release
   // when it has none for this phone.
   const install = (release: Release) => services.openLink?.(pickApk(release.assets, ANDROID_ABIS)?.url ?? release.page ?? RELEASES_PAGE);
+  const serviceRef = useRef<ComponentRef<typeof View>>(null);
+  const [serviceAnchor, setServiceAnchor] = useState<Anchor | null>(null);
+  const [serviceMenu, setServiceMenu] = useState(false);
+  const targetRef = useRef<ComponentRef<typeof View>>(null);
+  const [targetAnchor, setTargetAnchor] = useState<Anchor | null>(null);
+  const [targetMenu, setTargetMenu] = useState(false);
   const langRef = useRef<ComponentRef<typeof View>>(null);
   const [langAnchor, setLangAnchor] = useState<Anchor | null>(null);
   const [langMenu, setLangMenu] = useState(false);
@@ -153,6 +159,59 @@ export function SettingsPage() {
             />
           )}
         </Group>
+        <Group title={t("translation")}>
+          <View ref={serviceRef}>
+            <Item
+              label={t("translation.service")}
+              icon="chat"
+              value={
+                prefs.translationProvider
+                  ? (prefs.translationProviders.find((p) => p.id === prefs.translationProvider)?.name ?? t("translation.service.none"))
+                  : t("translation.service.none")
+              }
+              chevron={false}
+              right={<Icon name="chevronDown" size={16} color={colors.textTertiary} />}
+              onPress={() =>
+                serviceRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
+                  setServiceAnchor({ x, y, width, height });
+                  setServiceMenu(true);
+                })
+              }
+            />
+          </View>
+          <View ref={targetRef}>
+            <Item
+              label={t("translation.target")}
+              icon="globe"
+              value={
+                prefs.translationTargetLanguage
+                  ? (LANGUAGES.find((l) => l.id === prefs.translationTargetLanguage)?.label ?? prefs.translationTargetLanguage)
+                  : t("translation.target.none")
+              }
+              chevron={false}
+              right={<Icon name="chevronDown" size={16} color={colors.textTertiary} />}
+              onPress={() =>
+                targetRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
+                  setTargetAnchor({ x, y, width, height });
+                  setTargetMenu(true);
+                })
+              }
+            />
+          </View>
+          <Item
+            label={t("translation.auto")}
+            icon="globe"
+            chevron={false}
+            right={
+              <Toggle
+                label={t("translation.auto")}
+                value={prefs.translationAutoTranslate}
+                onChange={(v) => controller.setPreferences({ translationAutoTranslate: v })}
+              />
+            }
+          />
+          <Item label={t("translation.providers")} icon="gear" onPress={() => controller.openSidebarPage("translation")} />
+        </Group>
         <Group title={t("appearance")}>
           <View ref={langRef}>
             <Item
@@ -227,6 +286,42 @@ export function SettingsPage() {
         </Group>
         <Text style={{ textAlign: "center", marginTop: 24, fontSize: 12, fontFamily, color: colors.textSecondary }}>OhMatrix · GPL-3.0</Text>
       </ScrollView>
+      <Menu
+        visible={serviceMenu}
+        anchor={serviceAnchor}
+        alignRight
+        onClose={() => setServiceMenu(false)}
+        items={[
+          {
+            label: t("translation.service.none"),
+            checked: prefs.translationProvider === null,
+            onPress: () => controller.setPreferences({ translationProvider: null }),
+          },
+          ...prefs.translationProviders.map((p) => ({
+            label: p.name,
+            checked: p.id === prefs.translationProvider,
+            onPress: () => controller.setPreferences({ translationProvider: p.id }),
+          })),
+        ]}
+      />
+      <Menu
+        visible={targetMenu}
+        anchor={targetAnchor}
+        alignRight
+        onClose={() => setTargetMenu(false)}
+        items={[
+          {
+            label: t("translation.target.none"),
+            checked: prefs.translationTargetLanguage === null,
+            onPress: () => controller.setPreferences({ translationTargetLanguage: null }),
+          },
+          ...LANGUAGES.map((l) => ({
+            label: l.label,
+            checked: l.id === prefs.translationTargetLanguage,
+            onPress: () => controller.setPreferences({ translationTargetLanguage: l.id }),
+          })),
+        ]}
+      />
       <Menu
         visible={langMenu}
         anchor={langAnchor}

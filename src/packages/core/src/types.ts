@@ -258,7 +258,33 @@ export interface Preferences {
   font: string | null;
   /** The sticker group last on show in the picker, opened again next time; null = none yet. A group that is gone is not opened. */
   stickerGroup: string | null;
+  /** The translation providers the person has added (a key each), in the order they were added. */
+  translationProviders: TranslationProvider[];
+  /** The id of the provider messages are translated with; null = translation is off. */
+  translationProvider: string | null;
+  /** The language code to translate into (e.g. "ZH", "EN-US"); null = not set. */
+  translationTargetLanguage: string | null;
+  /** Translate every incoming message automatically when a provider is active. */
+  translationAutoTranslate: boolean;
 }
+
+/** A translation service the person brought their own key for: a direct request API or an LLM API. */
+export interface TranslationProvider {
+  /** Chosen by the person; two providers of one kind are told apart by it. */
+  id: string;
+  name: string;
+  /** Which kind of service this is; each kind knows how to ask for a translation. */
+  kind: TranslationProviderKind;
+  /** The service's own key, kept only on this device (a preference, not an account secret). */
+  apiKey: string;
+  /** The model to ask (the LLM kinds); unused by the direct request kinds. */
+  model?: string;
+  /** Another endpoint for the service (when it speaks the same API at another address); null is the official one. */
+  baseUrl?: string | null;
+}
+
+/** The kinds of translation service the app can ask: DeepL's own API, or an LLM asked to translate. */
+export type TranslationProviderKind = "openai-chat" | "openai-responses" | "anthropic-messages";
 
 export const DEFAULT_PREFERENCES: Preferences = {
   theme: "system",
@@ -274,6 +300,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   exploreServers: [],
   font: null,
   stickerGroup: null,
+  translationProviders: [],
+  translationProvider: null,
+  translationTargetLanguage: null,
+  translationAutoTranslate: false,
 };
 
 /** The signed-in user's own profile. */

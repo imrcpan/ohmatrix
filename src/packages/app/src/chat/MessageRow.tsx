@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { PixelRatio, Pressable, StyleSheet, View } from "react-native";
+import { useEffect, useState } from "react";
+import { PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { TimelineItem } from "@ohmatrix/core";
 import {
   parseFormatted,
@@ -7,6 +7,7 @@ import {
   Avatar,
   Bubble,
   Dialog,
+  fontFamily,
   Icon,
   MessageMenu,
   PrimaryButton,
@@ -19,6 +20,8 @@ import {
   type Run,
 } from "@ohmatrix/ui";
 import { useAppState, useController, useLocale, useServices, useT } from "../context.js";
+import { LANGUAGES } from "../languages.js";
+import { useNotice } from "../useNotice.js";
 import { usePinnedSet } from "./pinnedContext.js";
 import { PhotoViewer } from "../PhotoViewer.js";
 import { bubbleProps } from "./bubbleProps.js";
@@ -29,6 +32,8 @@ import { useMessageMedia } from "./useMessageMedia.js";
 import { GroupChoice } from "./StickerGroups.js";
 import { userOfLink } from "./userLink.js";
 import { CustomEmoji } from "./CustomEmoji.js";
+import { cacheTranslation, cachedTranslation } from "./translationCache.js";
+import { translateMessage, TranslationCorsError } from "./translateMessage.js";
 
 const AVATAR = 32;
 /** A bubble is never wider than this (layout px): in a wide window (landscape, a desktop) 78% of the chat would be a line too long to read. */
@@ -61,6 +66,12 @@ export function MessageRow(props: {
   const { colors } = useTheme();
   const choosing = useSelection();
   const accent = useAppState((s) => s.prefs.ownBubbleAccent);
+  const prefs = useAppState((s) => s.prefs);
+  const notice = useNotice();
+  const [translation, setTranslation] = useState<string | null>(null);
+  const [pickingLang, setPickingLang] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [corsHost, setCorsHost] = useState<string | null>(null);
   const chosen = choosing.active && choosing.has(m.id);
   // Between two chosen messages the gap is part of the row (as padding), so that the shade has no break.
   const joined = choosing.active && choosing.joinedAbove(m.id);
@@ -77,6 +88,63 @@ export function MessageRow(props: {
     if (choosing.active) return;
     if (!unsent || failed) setMenu({ x, y });
   };
+
+  const provider = prefs.translationProviders.find((p) => p.id === prefs.translationProvider);
+  /**
+   * Translate the body. By hand: always asks the provider, and tells the person what went wrong in a notice or a dialog.
+   * Automatically: reads the cache first, and puts a failure into the translation itself; a message already in the target language shows nothing.
+   */
+  const doTranslate = async (lang?: string, auto = false, cancelled: () => boolean = () => false) => {
+    if (c.kind !== "text" || !provider) return;
+    const target = lang ?? prefs.translationTargetLanguage;
+    if (!target) {
+      if (!auto) setPickingLang(true);
+      return;
+    }
+    if (auto) {
+      const hit = await cachedTranslation(services.kv, c.body, target);
+      if (cancelled()) return;
+      if (hit !== null) {
+        // A cached copy equal to the original records that the message is in the target language already.
+        setTranslation(hit === c.body ? null : hit);
+        return;
+      }
+    }
+    setTranslating(true);
+    try {
+      const result = await translateMessage(c.body, provider, target);
+      if (cancelled()) return;
+      void cacheTranslation(services.kv, c.body, target, result ?? c.body);
+      if (result === null) {
+        if (!auto) notice.show(t("translation.same"));
+      } else setTranslation(result);
+    } catch (err) {
+      if (cancelled()) return;
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `Translation failed: provider=${provider.name} kind=${provider.kind} model=${provider.model ?? ""} baseUrl=${provider.baseUrl ?? ""} target=${target} auto=${auto}: ${reason}`,
+      );
+      if (auto) setTranslation(err instanceof TranslationCorsError ? t("translation.cors.body", { host: err.host }) : reason);
+      else if (err instanceof TranslationCorsError) setCorsHost(err.host);
+      else notice.show(reason, "error");
+    } finally {
+      setTranslating(false);
+    }
+  };
+  // Automatic translation: a row exists only for what is on the screen (and a little around it), so this translates just that.
+  const autoOn = prefs.translationAutoTranslate && !!provider && !!prefs.translationTargetLanguage;
+  const body = c.kind === "text" ? c.body : "";
+  useEffect(() => {
+    if (!autoOn || !body) return;
+    let stop = false;
+    void doTranslate(undefined, true, () => stop);
+    return () => {
+      stop = true;
+    };
+    // The inputs are what decides a translation; `doTranslate` is made again on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOn, body, prefs.translationProvider, prefs.translationTargetLanguage, m.id]);
+
   const copyText = (text: string) =>
     services.copyText
       ? services.copyText(text).catch(() => {})
@@ -209,6 +277,9 @@ export function MessageRow(props: {
             <Bubble
               {...bubble}
               accent={accent}
+              translationText={translating ? undefined : (translation ?? undefined)}
+              translationLabel={t("translation.label")}
+              translating={translating}
               onLongPress={(e) => {
                 const n = e.nativeEvent as { pageX?: number; pageY?: number };
                 open(n.pageX ?? 0, n.pageY ?? 0);
@@ -264,6 +335,9 @@ export function MessageRow(props: {
                 ...(m.isOwn && c.kind === "text" ? [{ label: t("edit"), icon: "edit" as const, onPress: () => actions.edit(m) }] : []),
                 { label: t(pinned ? "unpin" : "pin"), icon: "pin" as const, onPress: () => actions.pin(m, !pinned) },
                 { label: t("forward"), icon: "forward" as const, onPress: () => actions.forward(m) },
+                ...(c.kind === "text" && prefs.translationProvider
+                  ? [{ label: t("translation.action"), icon: "globe" as const, onPress: () => void doTranslate() }]
+                  : []),
                 ...(c.kind === "image" && canStickers ? [{ label: t("sticker.add"), icon: "sticker" as const, onPress: () => setPickingGroup(true) }] : []),
                 { label: t("select.multi"), icon: "multiSelect" as const, onPress: () => actions.select(m) },
                 ...(m.isOwn ? [{ label: t("delete"), icon: "trash" as const, danger: true, onPress: () => setConfirmDelete(true) }] : []),
@@ -278,6 +352,40 @@ export function MessageRow(props: {
           }}
         />
         <TextButton title={t("cancel")} onPress={() => setPickingGroup(false)} />
+      </Dialog>
+      <Dialog
+        visible={corsHost !== null}
+        title={t("translation.cors.title")}
+        message={t("translation.cors.body", { host: corsHost ?? "" })}
+        onClose={() => setCorsHost(null)}
+      >
+        <PrimaryButton title={t("close")} onPress={() => setCorsHost(null)} />
+      </Dialog>
+      <Dialog visible={pickingLang} title={t("translation.target")} onClose={() => setPickingLang(false)}>
+        <ScrollView style={{ maxHeight: 300 }}>
+          {LANGUAGES.map((l) => (
+            <Pressable
+              key={l.id}
+              accessibilityRole="button"
+              accessibilityLabel={l.label}
+              onPress={() => {
+                setPickingLang(false);
+                controller.setPreferences({ translationTargetLanguage: l.id });
+                void doTranslate(l.id);
+              }}
+              style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => ({
+                height: 44,
+                justifyContent: "center",
+                paddingHorizontal: 14,
+                borderRadius: 10,
+                backgroundColor: pressed || hovered ? colors.hover : "transparent",
+              })}
+            >
+              <Text style={{ fontSize: 15, fontFamily, color: colors.text }}>{l.label}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+        <TextButton title={t("cancel")} onPress={() => setPickingLang(false)} />
       </Dialog>
       <Dialog visible={confirmDelete} title={t("delete.title")} message={t("delete.body")} onClose={() => setConfirmDelete(false)}>
         <PrimaryButton

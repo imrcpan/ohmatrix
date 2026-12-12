@@ -48,13 +48,13 @@ export interface ViewedMember {
 
 export type InfoPage = "media" | "members" | "banned" | "member" | "pinned";
 
-export type SidebarPage = "chats" | "profile" | "settings" | "sessions" | "accounts" | "theme" | "appIcon" | "advanced" | "encryption" | "logs";
+export type SidebarPage = "chats" | "profile" | "settings" | "sessions" | "translation" | "accounts" | "theme" | "appIcon" | "advanced" | "encryption" | "logs";
 
 /** The page a sidebar page was opened from, which is where back goes. */
 const sidebarParent = (page: SidebarPage): SidebarPage =>
   page === "logs"
     ? "advanced"
-    : page === "sessions" || page === "theme" || page === "appIcon" || page === "advanced"
+    : page === "sessions" || page === "translation" || page === "theme" || page === "appIcon" || page === "advanced"
       ? "settings"
       : page === "settings" || page === "accounts" || page === "encryption"
         ? "profile"

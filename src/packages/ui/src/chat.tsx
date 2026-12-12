@@ -13,6 +13,33 @@ import { RichText, type Run } from "./richtext.js";
 import type { ViewRect } from "./ImageViewer.js";
 import { canvasFontFamily, fontFamily, peerColor, radius, useTheme } from "./theme.js";
 
+/** Three dots in a row that blink one after another: something is on its way. */
+function BlinkingDots(props: { color: string }) {
+  const dots = useRef([0, 1, 2].map(() => new Animated.Value(0.25))).current;
+  useEffect(() => {
+    // Each dot lights up and fades in turn, a fifth of a second after the one before.
+    const loops = dots.map((v, i) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(i * 200),
+          Animated.timing(v, { toValue: 1, duration: 300, useNativeDriver: true }),
+          Animated.timing(v, { toValue: 0.25, duration: 300, useNativeDriver: true }),
+          Animated.delay((2 - i) * 200 + 200),
+        ]),
+      ),
+    );
+    loops.forEach((l) => l.start());
+    return () => loops.forEach((l) => l.stop());
+  }, [dots]);
+  return (
+    <View accessibilityRole="progressbar" style={{ flexDirection: "row", gap: 5, height: 21, alignItems: "center" }}>
+      {dots.map((v, i) => (
+        <Animated.View key={i} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: props.color, opacity: v }} />
+      ))}
+    </View>
+  );
+}
+
 /** Message bubble: large continuous radii, joined corners inside a run of plain text, time + state inside. */
 /** Which corners of a bubble touch a neighbour: they are tight there (only plain text bubbles do). */
 export type BubbleStuck = { above: boolean; below: boolean };
@@ -99,6 +126,12 @@ export function Bubble(props: {
   muted?: boolean;
   /** My messages in the accent colour (the default); false: like anyone's. */
   accent?: boolean | undefined;
+  /** Translated text to show below the message body, with a label above it. */
+  translationText?: string | undefined;
+  /** Label placed above the translation (e.g. "Translation"). */
+  translationLabel?: string | undefined;
+  /** A translation is being fetched: the label shows with blinking dots under it. */
+  translating?: boolean | undefined;
 }) {
   const { colors } = useTheme();
   const R = radius.bubble,
@@ -425,24 +458,63 @@ export function Bubble(props: {
           ) : (
             props.text
           )}
-          {/* Room for the time. On a phone a box, not spaces, so that a selection cannot cover it; the web has no inline boxes, and its spaces are not selectable. */}
-          {Platform.OS === "web" ? (
-            <Text selectable={false} style={{ fontSize: 14, color: "transparent", userSelect: "none" }}>
-              {"\u00A0".repeat(timeRoom)}
-            </Text>
-          ) : (
-            <View
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              pointerEvents="none"
-              style={{ flexDirection: "row", alignItems: "center", gap: 6, opacity: 0 }}
-            >
-              {/* The 0 is the least space kept between the text and the time. */}
-              <Text style={{ fontSize: 14, fontFamily }}>0</Text>
-              {metaItems(true)}
-            </View>
-          )}
+          {/* Room for the time \u2014 only when there is no translation below (the time moves to the end of the translation in that case). */}
+          {!props.translationText &&
+            (Platform.OS === "web" ? (
+              <Text selectable={false} style={{ fontSize: 14, color: "transparent", userSelect: "none" }}>
+                {"\u00A0".repeat(timeRoom)}
+              </Text>
+            ) : (
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                pointerEvents="none"
+                style={{ flexDirection: "row", alignItems: "center", gap: 6, opacity: 0 }}
+              >
+                {/* The 0 is the least space kept between the text and the time. */}
+                <Text style={{ fontSize: 14, fontFamily }}>0</Text>
+                {metaItems(true)}
+              </View>
+            ))}
         </Text>
+      )}
+      {!!props.translating && !props.translationText && (
+        <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: tinted ? "rgba(255,255,255,0.18)" : colors.separator, paddingTop: 5 }}>
+          {!!props.translationLabel && <Text style={{ fontSize: 11, fontFamily, color: meta, marginBottom: 2 }}>{props.translationLabel}</Text>}
+          <BlinkingDots color={meta} />
+        </View>
+      )}
+      {!!props.translationText && (
+        <View style={{ marginTop: 6, borderTopWidth: 1, borderTopColor: tinted ? "rgba(255,255,255,0.18)" : colors.separator, paddingTop: 5 }}>
+          {!!props.translationLabel && <Text style={{ fontSize: 11, fontFamily, color: meta, marginBottom: 2 }}>{props.translationLabel}</Text>}
+          <Text
+            selectable={Platform.OS === "web"}
+            style={{
+              fontSize: 16,
+              lineHeight: 21,
+              fontFamily,
+              color: fg,
+              ...(Platform.OS === "android" ? { top: -1.75, paddingBottom: 5, marginBottom: -5 } : {}),
+            }}
+          >
+            {props.translationText}
+            {Platform.OS === "web" ? (
+              <Text selectable={false} style={{ fontSize: 14, color: "transparent", userSelect: "none" }}>
+                {"\u00A0".repeat(timeRoom)}
+              </Text>
+            ) : (
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                pointerEvents="none"
+                style={{ flexDirection: "row", alignItems: "center", gap: 6, opacity: 0 }}
+              >
+                <Text style={{ fontSize: 14, fontFamily }}>0</Text>
+                {metaItems(true)}
+              </View>
+            )}
+          </Text>
+        </View>
       )}
       {props.previews?.map((p) => (
         <LinkPreviewCard
