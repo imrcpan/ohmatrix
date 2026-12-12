@@ -169,7 +169,6 @@ function Run([string]$label, [scriptblock]$block) {
 
 Set-Location $root
 $env:RUSTUP_TOOLCHAIN = $pinned.RUST_TOOLCHAIN
-$env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $out "cargo-target-desktop" }
 # One codegen unit, as for the Android library: the whole crate is optimised at once, so the library is smaller.
 $env:CARGO_PROFILE_DIST_CODEGEN_UNITS = $pinned.RUST_RELEASE_CODEGEN_UNITS
 $icons = Join-Path $out "icons"

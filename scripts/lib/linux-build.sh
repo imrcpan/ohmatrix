@@ -47,7 +47,7 @@ fi
 for tool in node pnpm cargo dotnet clang; do have "$tool" || die "$tool is needed (run without --skip-setup)"; done
 
 cd "$OHM_ROOT"
-export CARGO_BUILD_JOBS="$OHM_JOBS" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$OHM_OUT/cargo-target-desktop}" NODE_OPTIONS="--max-old-space-size=$OHM_NODE_HEAP_MB"
+export CARGO_BUILD_JOBS="$OHM_JOBS" NODE_OPTIONS="--max-old-space-size=$OHM_NODE_HEAP_MB"
 # One codegen unit, as for the Android library: the whole crate is optimised at once, so the library is smaller.
 export CARGO_PROFILE_DIST_CODEGEN_UNITS="$RUST_RELEASE_CODEGEN_UNITS"
 

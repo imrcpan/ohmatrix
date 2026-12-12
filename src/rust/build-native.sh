@@ -63,7 +63,8 @@ fi
 
 # The library. One job at a time is slow but the final link of this crate needs several GB of memory.
 jobs=${CARGO_BUILD_JOBS:-}
-(cd "$sdk" && cargo build -p matrix-sdk-ffi --profile "$profile" ${target:+--target "$target"} ${jobs:+-j "$jobs"})
+# Always in the checkout's own target folder: a CARGO_TARGET_DIR of the caller would put the library somewhere else.
+(cd "$sdk" && CARGO_TARGET_DIR="$sdk/target" cargo build -p matrix-sdk-ffi --profile "$profile" ${target:+--target "$target"} ${jobs:+-j "$jobs"})
 target_dir=$profile
 [ "$profile" = dev ] && target_dir=debug
 built="$sdk/target/${target:+$target/}$target_dir/$lib"
@@ -83,7 +84,7 @@ fi
 if ! grep -q "dispose_stmt" "$gen/bindgen/src/gen_cs/filters.rs"; then
   git -C "$gen" apply "$here/patches/uniffi-bindgen-cs-aot.patch"
 fi
-(cd "$gen" && cargo build --release -p uniffi-bindgen-cs)
+(cd "$gen" && CARGO_TARGET_DIR="$gen/target" cargo build --release -p uniffi-bindgen-cs)
 bindgen="$gen/target/release/uniffi-bindgen-cs"
 rm -rf "$out/bindings"
 mkdir -p "$out/bindings"
