@@ -105,7 +105,7 @@ simple-git-hooks).
 
 ## 4. Avalonia (`src/avalonia`)
 
-The rules are in `src/avalonia/code-style.md`; read it before you write C#.
+The full rules are in `src/avalonia/code-style.md`; read it before you write C#.
 The hard ones:
 
 - The project is fully AOT-compiled: no reflection, no code generated at run
@@ -180,3 +180,33 @@ For expected logs, you should not log trace stack. For unknown log or
 you indeed need trace stack, you should log trace stack. For example,
 HTTP errors are known exception and should not log trace stack
 unless there is a specific need in that place.
+
+## 9. C# Logging
+
+This rule applies to the C# part.
+
+Only use `namespace OhMatrix.Infra.Logging;` to write logs. Exception should not be silently discarded unless there is truly no need to record it.
+
+Avoid using logger like `Logger.GetDefault().Info();`. You should first locally define `private static readonly Logger logger = Logger.GetDefault();`, then use `logger.Info();`.
+
+Use these method to log exception:
+
+- `logger.Exception(string name, Exception e)`
+- `logger.Unexpected(string name, Exception e)`
+
+The `name` style:
+
+- such as "ThemeManager", "MatrixClient", "WebRequest", etc.
+- not "themeManager" not "theme manager"
+
+Use `logger.Exception` to record expected logs (will not print trace stack).
+Use `logger.Unexpected` to record unknown logs or you indeed need trace stack.
+For example, http errors are known exception.
+
+## 10. C# Syntax
+
+This rule applies to the C# part.
+
+Do not use `is {}` or `is not {}`; use `some == null` and `some != null` instead. Explicit is better than implicit. You should use `==` to compare equality. If you need to compare reference equality, you should also use `==` to express it clearly instead of using `is`.
+
+Avoid overuse of pattern matching; however, well-applied pattern matching is encouraged. For instance, using it in a construct like `return some switch {}` is explicitly encouraged, as it enhances readability in such scenarios.
