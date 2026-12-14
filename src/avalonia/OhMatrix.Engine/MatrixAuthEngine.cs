@@ -179,8 +179,15 @@ public sealed class MatrixAuthEngine(
 
     private async Task<Client> MakeClient(string homeserverUrl)
     {
+        // A big room on another server makes the homeserver do the join over
+        // there first, which can take well over the 30 seconds a request is
+        // given: it answers the app only when it is done, and an app that gave
+        // up before would see a failure for a room it did join. The app waits
+        // as long as it takes, as the Rust engine does.
+        const ulong timeout = 7UL * 24 * 3600 * 1000;
         return await new ClientBuilder()
             .HomeserverUrl(homeserverUrl)
+            .RequestConfig(new RequestConfig(null, timeout, null, null))
             .SlidingSyncVersionBuilder(SlidingSyncVersionBuilder.DiscoverNative)
             .SessionPaths(
                 Path.Combine(dataDirectory, "sdk", "data"),
