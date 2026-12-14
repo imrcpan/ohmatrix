@@ -13,8 +13,23 @@
         min-height: 100%;
         margin: 0;
       }
+      html {
+        scroll-behavior: smooth;
+      }
       body {
         -webkit-font-smoothing: antialiased;
+        background: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #0e1116;
+        }
+      }
+      a {
+        text-decoration: none;
+      }
+      a:hover {
+        opacity: 0.86;
       }
       #root {
         display: flex;
