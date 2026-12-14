@@ -75,4 +75,53 @@ public class BubbleTranslationTests {
         Assert.Single(bubble.GetVisualDescendants()
             .OfType<SelectableTextBlock>());
     }
+
+    // The text of the translation, as it is drawn.
+    private static SelectableTextBlock Words(Bubble bubble)
+    {
+        return bubble.GetVisualDescendants().OfType<SelectableTextBlock>()
+            .Single(b => b.Inlines!
+                .OfType<Avalonia.Controls.Documents.Run>()
+                .Any(r => r.Text == "你好"));
+    }
+
+    [AvaloniaFact]
+    public void The_selection_of_a_translation_stops_at_the_end_of_its_words()
+    {
+        var bubble = Show();
+        bubble.SetTranslation("Translation", "你好");
+        Dispatcher.UIThread.RunJobs();
+        var words = Words(bubble);
+        var runs = words.Inlines!
+            .OfType<Avalonia.Controls.Documents.Run>().ToList();
+        // The spaces kept for the time come after the words.
+        var reserve = runs[^1];
+        Assert.All(reserve.Text!, c => Assert.Equal(' ', c));
+        words.SelectionStart = 0;
+        words.SelectionEnd = "你好".Length + reserve.Text!.Length;
+        // A selection dragged past the words stops at their end.
+        Assert.Equal(0, words.SelectionStart);
+        Assert.Equal("你好".Length, words.SelectionEnd);
+    }
+
+    [AvaloniaFact]
+    public void A_press_away_from_a_translation_clears_its_selection()
+    {
+        var bubble = Show();
+        bubble.SetTranslation("Translation", "你好");
+        Dispatcher.UIThread.RunJobs();
+        var words = Words(bubble);
+        words.SelectionStart = 0;
+        words.SelectionEnd = "你好".Length;
+
+        // A press on the translation keeps what is selected there.
+        var inside = words.TranslatePoint(new Point(2, 2), bubble)!.Value;
+        bubble.ClearTextSelection(inside);
+        Assert.Equal(0, words.SelectionStart);
+        Assert.Equal("你好".Length, words.SelectionEnd);
+
+        // One elsewhere in the bubble clears it.
+        bubble.ClearTextSelection(new Point(2, 2));
+        Assert.Equal(words.SelectionStart, words.SelectionEnd);
+    }
 }

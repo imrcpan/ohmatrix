@@ -50,25 +50,62 @@ public sealed class Bubble : Border {
 
     private bool timeInBody = true;
     private StackPanel? translation;
+    private SelectableTextBlock? translated;
     private TextBlock? sender;
     private Icon? mark;
     private Icon? pin;
     private readonly AudioCard? audio;
 
     /// <summary>
-    /// Clears the selection of the text, when a press in the chat is not on
-    /// the text itself (a press on the text keeps what is selected there).
+    /// Clears the selection of the text of the bubble and of its translation,
+    /// when a press in the chat is not on them (a press on one of them keeps
+    /// what is selected there).
     /// </summary>
     /// <param name="press">The point of the press, in the bubble.</param>
     public void ClearTextSelection(Point press)
     {
-        if (body.SelectionStart == body.SelectionEnd)
+        ClearTextSelection(body, press);
+        if (translated != null)
+            ClearTextSelection(translated, press);
+    }
+
+    // Clears the selection of one text of the bubble, when the press is not on it.
+    private void ClearTextSelection(SelectableTextBlock block, Point press)
+    {
+        if (block.SelectionStart == block.SelectionEnd)
             return;
         // The press is in the bubble; it is taken into the text's own space.
-        var inBody = this.TranslatePoint(press, body) is { } local
-                     && new Rect(body.Bounds.Size).Contains(local);
-        if (!inBody)
-            body.SelectionStart = body.SelectionEnd;
+        var inside = this.TranslatePoint(press, block) is { } local
+                     && new Rect(block.Bounds.Size).Contains(local);
+        if (!inside)
+            block.SelectionStart = block.SelectionEnd;
+    }
+
+    // A selection of a text of the bubble stays within its words: the spaces
+    // kept for the time are not part of it, and a copy leaves them out.
+    private static void KeepInside(SelectableTextBlock block, Func<int> end)
+    {
+        block.PropertyChanged += (_, e) => {
+            if (e.Property != SelectableTextBlock.SelectionStartProperty &&
+                e.Property != SelectableTextBlock.SelectionEndProperty)
+                return;
+            var last = end();
+            if (block.SelectionStart > last)
+                block.SelectionStart = last;
+            if (block.SelectionEnd > last)
+                block.SelectionEnd = last;
+        };
+        block.AddHandler(Avalonia.Input.InputElement.KeyDownEvent, (_, e) => {
+            if (e.Key != Avalonia.Input.Key.C ||
+                (e.KeyModifiers & (Avalonia.Input.KeyModifiers.Control |
+                                   Avalonia.Input.KeyModifiers.Meta)) == 0)
+                return;
+            e.Handled = true;
+            var selected = (block.SelectedText ?? "").TrimEnd('\u00A0');
+            if (selected.Length > 0)
+                _ = TopLevel.GetTopLevel(block)?.Clipboard
+                    ?.SetTextAsync(selected);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
     }
 
     public Bubble(BubbleParams p) : this(
@@ -204,28 +241,9 @@ public sealed class Bubble : Border {
 
         Fill();
         // The spaces kept for the time are not part of the text: a selection
-        // dragged past the end of it stops at the end.
-        body.PropertyChanged += (_, e) => {
-            if (e.Property != SelectableTextBlock.SelectionStartProperty &&
-                e.Property != SelectableTextBlock.SelectionEndProperty)
-                return;
-            if (body.SelectionStart > shownLength)
-                body.SelectionStart = shownLength;
-            if (body.SelectionEnd > shownLength)
-                body.SelectionEnd = shownLength;
-        };
-        // A selection that is copied leaves out the spaces kept for the time.
-        body.AddHandler(Avalonia.Input.InputElement.KeyDownEvent, (_, e) => {
-            if (e.Key != Avalonia.Input.Key.C ||
-                (e.KeyModifiers & (Avalonia.Input.KeyModifiers.Control |
-                                   Avalonia.Input.KeyModifiers.Meta)) == 0)
-                return;
-            e.Handled = true;
-            var selected = (body.SelectedText ?? "").TrimEnd('\u00A0');
-            if (selected.Length > 0)
-                _ = TopLevel.GetTopLevel(body)?.Clipboard
-                    ?.SetTextAsync(selected);
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        // dragged past the end of it stops at the end, and a copy leaves them
+        // out.
+        KeepInside(body, () => shownLength);
         var hasSpoiler = cachedRuns.Any(r => r.Spoiler);
         body.AddHandler(Avalonia.Input.InputElement.PointerReleasedEvent,
             (_, e) => {
@@ -604,6 +622,7 @@ public sealed class Bubble : Border {
         if (translation != null)
             stack.Children.Remove(translation);
         translation = null;
+        translated = null;
         var words = text == null ? null : TranslatedText(text);
         // The time sits at the end of the translation when there is one, else at the end of the text.
         body.Inlines!.Remove(timeRun);
@@ -629,6 +648,11 @@ public sealed class Bubble : Border {
         });
         if (words != null) {
             words.Inlines!.Add(timeRun);
+            // The selection of the translation stops at the end of its words,
+            // like the one of the text: the time's spaces come after them.
+            var length = text!.Length;
+            KeepInside(words, () => length);
+            translated = words;
             panel.Children.Add(words);
         } else
             panel.Children.Add(new BlinkingDots(metadata));
