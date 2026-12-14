@@ -57,6 +57,24 @@ public class SystemFontTests {
         }
     }
 
+    [Theory]
+    [InlineData("HarmonyOS Sans SC,鸿蒙黑体\ten,zh-cn", "鸿蒙黑体",
+        "HarmonyOS Sans SC")]
+    [InlineData("HarmonyOS Sans SC,鸿蒙黑体\ten,zh-cn",
+        "HarmonyOS Sans SC", "HarmonyOS Sans SC")]
+    [InlineData("鸿蒙黑体,HarmonyOS Sans SC\tzh-cn,en", "鸿蒙黑体",
+        "HarmonyOS Sans SC")]
+    [InlineData("Noto Sans\ten", "Noto Sans", "Noto Sans")]
+    // fc-match answers with another font when it does not know the name.
+    [InlineData("Noto Sans\ten", "苹方-简", "苹方-简")]
+    // Older answers have no languages, and the name is kept.
+    [InlineData("Noto Sans", "Noto Sans", "Noto Sans")]
+    public void The_name_of_a_family_is_the_english_one_fontconfig_names(
+        string answer, string requested, string name)
+    {
+        Assert.Equal(name, Fonts.EnglishFamilyOf(answer, requested));
+    }
+
     [Fact]
     public void The_system_font_of_linux_is_taken_from_its_config()
     {

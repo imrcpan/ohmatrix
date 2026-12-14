@@ -122,8 +122,8 @@ public static class Fonts {
     public static void Use(Preferences p)
     {
         var general = Named(p.Font);
-        // Null follows the general font; an empty name is the system's own,
-        // with no general font behind it.
+        // Null and the empty name follow the general font; the chain of the
+        // general font itself is the system's own.
         var english = Chain(p.EnglishFont, general);
         var other = Chain(p.OtherFont, general);
         var mono = Named(p.MonoFont);
@@ -177,19 +177,14 @@ public static class Fonts {
             text.GetResourceObservable(MonoFont));
     }
 
-    // The names a font falls back through: the chosen one (the general one
-    // when none is chosen, nothing when the system's own is), then the
-    // fallbacks, then the stack. Duplicates are left out.
+    // The names a font falls back through: the chosen one, the general one
+    // (also when none is chosen), then the stack. Duplicates are left out.
     private static string Chain(string? chosen, string? general)
     {
         var names = new List<string>();
-        if (chosen == null) {
-            if (general != null)
-                names.Add(general);
-        } else if (chosen.Length > 0)
+        if (!string.IsNullOrEmpty(chosen))
             names.Add(chosen);
-
-        if (general != null && chosen != "" && !names.Contains(general))
+        if (general != null && !names.Contains(general))
             names.Add(general);
         names.Add(Stack);
         return string.Join(", ", names);
@@ -343,7 +338,7 @@ public static class Fonts {
             // that is there is the one their applications use.
             _ => kde ?? xfce ?? gtk ?? lxqt,
         };
-        return value == null ? null : FamilyOf(value);
+        return value == null ? null : EnglishFamily(FamilyOf(value));
     }
 
     // Which desktop the session is: from the names the session gives itself.
@@ -489,6 +484,42 @@ public static class Fonts {
         }
 
         return description.Trim();
+    }
+
+    // The name a family is known by in English. A GTK desktop gives its font
+    // with the name of the person's language ("苹方-简"), and neither Skia nor
+    // fontconfig matches that as it stands: the answer is the font of the
+    // fallback, not the one the desktop shows. fontconfig names a font in
+    // every language it has, and the English name is the one Skia knows. A
+    // name that matches no font is kept as it is.
+    private static string EnglishFamily(string family)
+    {
+        var answer = Run("fc-match", "--format",
+            "%{family}\t%{familylang}\n", family);
+        return answer == null ? family : EnglishFamilyOf(answer, family);
+    }
+
+    // The English name in what fc-match answers: the names of the matched
+    // font, a tab, and the language of each name. The name is kept when the
+    // answer does not name it at all, since the answer is then some other
+    // font that fontconfig falls back to.
+    internal static string EnglishFamilyOf(string answer, string requested)
+    {
+        var tab = answer.IndexOf('\t');
+        if (tab < 0)
+            return requested;
+        var names = answer[..tab].Split(',');
+        var langs = answer[(tab + 1)..].Split(',');
+        var known = false;
+        for (var i = 0; i < names.Length; i++)
+            known |= names[i].Trim() == requested;
+        if (!known)
+            return requested;
+        for (var i = 0; i < names.Length && i < langs.Length; i++)
+            if (langs[i].Trim().StartsWith("en",
+                    StringComparison.OrdinalIgnoreCase))
+                return names[i].Trim();
+        return requested;
     }
 
     /// <summary>
