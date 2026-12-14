@@ -43,7 +43,7 @@ public sealed record Preferences {
     public string? Font { get; init; }
 
     /// <summary>
-    /// The font of the English texts: null follows the general font, an empty name is the system's own, and any other is that installed font.
+    /// The font of the English texts: null or the empty name follows the general font, and any other is that installed font.
     /// </summary>
     public string? EnglishFont { get; init; }
 

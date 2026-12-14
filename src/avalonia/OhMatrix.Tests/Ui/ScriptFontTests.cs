@@ -116,13 +116,15 @@ public class ScriptFontTests {
                 Fonts.English.FamilyNames.Take(2));
             Assert.Equal(["Han", "General"], Fonts.Other.FamilyNames.Take(2));
 
-            // An empty name is the system's own: no general font is behind it.
+            // An empty name follows the general font, as null does: it is
+            // the choice of the system's own that the settings made before
+            // they followed the general font.
             Fonts.Use(new Preferences {
                 Font = "General",
                 OtherFont = ""
             });
-            Assert.Equal("General", Fonts.English.FamilyNames[0]);
-            Assert.DoesNotContain("General", Fonts.Other.FamilyNames);
+            Assert.Equal(Fonts.English.FamilyNames, Fonts.Other.FamilyNames);
+            Assert.Equal("General", Fonts.Other.FamilyNames[0]);
         } finally {
             Fonts.Use(new Preferences());
         }

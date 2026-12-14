@@ -120,13 +120,12 @@ public sealed class FontPage : Grid {
         });
     }
 
-    // The value of a font that can follow the general one: null follows it,
-    // an empty name is the system's own.
+    // The value of a font that follows the general one: null and the empty
+    // name (a choice of the system's own made before it followed the general
+    // font) follow it.
     private string Shown(string? name, string follow)
     {
-        return name == null ? follow
-            : name.Length == 0 ? controller.T("font.system")
-            : name;
+        return string.IsNullOrEmpty(name) ? follow : name;
     }
 
     // A row of the fonts: its value, and the list of the installed fonts
@@ -153,13 +152,13 @@ public sealed class FontPage : Grid {
             _ => p.MonoFont,
         };
         var items = new List<MenuItem>();
-        // The English and the other-language fonts can follow the general
-        // one, and the system's own is a choice of its own.
+        // The English and the other-language fonts follow the general one
+        // until they are chosen; the empty name of an older choice follows it
+        // too, so it is shown and kept as following.
         if (target is Target.English or Target.Other) {
             items.Add(new MenuItem(controller.T("font.follow"),
-                () => Change(target, null), Checked: current == null));
-            items.Add(new MenuItem(controller.T("font.system"),
-                () => Change(target, ""), Checked: current == ""));
+                () => Change(target, null),
+                Checked: string.IsNullOrEmpty(current)));
         } else {
             items.Add(new MenuItem(controller.T("font.system"),
                 () => Change(target, null), Checked: current == null));
