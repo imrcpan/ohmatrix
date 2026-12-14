@@ -609,8 +609,9 @@ public sealed class MatrixChatEngine : IChatEngine {
                             Apply(d);
                     }
 
-                    var lines = items.Select(i => i.Line).OfType<TimelineItem>()
-                        .ToList();
+                    var lines = Receipts.Spread(
+                        items.Select(i => i.Line).OfType<TimelineItem>()
+                            .ToList());
                     Volatile.Write(ref snapshot,
                         new TimelineSnapshot(lines, CountMedia(lines)));
                     Changed?.Invoke(lines);
@@ -808,12 +809,12 @@ public sealed class MatrixChatEngine : IChatEngine {
                     SenderName = name,
                     SenderAvatar = avatar,
                     // Only my own messages show who has read them.
-                    ReadBy = e.IsOwn
-                        ? [.. e.ReadReceipts.Keys.Where(u => u != e.Sender)]
-                        : [],
+                    // A receipt is spread over the messages before it (see
+                    // Receipts.Spread); one from me is not a reader of mine.
+                    ReadBy = [.. e.ReadReceipts.Keys.Where(u => u != me)],
                     IsOwn = e.IsOwn,
                     Read = e.IsOwn &&
-                           e.ReadReceipts.Keys.Any(u => u != e.Sender),
+                           e.ReadReceipts.Keys.Any(u => u != me),
                     Ts = (long)e.Timestamp,
                     Sending = e.LocalSendState is EventSendState.NotSentYet,
                     Failed = e.LocalSendState is EventSendState.SendingFailed,
@@ -857,12 +858,12 @@ public sealed class MatrixChatEngine : IChatEngine {
                     SenderId = e.Sender,
                     SenderName = name,
                     SenderAvatar = avatar,
-                    ReadBy = e.IsOwn
-                        ? [.. e.ReadReceipts.Keys.Where(u => u != e.Sender)]
-                        : [],
+                    // A receipt is spread over the messages before it (see
+                    // Receipts.Spread); one from me is not a reader of mine.
+                    ReadBy = [.. e.ReadReceipts.Keys.Where(u => u != me)],
                     IsOwn = e.IsOwn,
                     Read = e.IsOwn &&
-                           e.ReadReceipts.Keys.Any(u => u != e.Sender),
+                           e.ReadReceipts.Keys.Any(u => u != me),
                     Ts = (long)e.Timestamp,
                     Sending = e.LocalSendState is EventSendState.NotSentYet,
                     Failed = e.LocalSendState is EventSendState.SendingFailed,
