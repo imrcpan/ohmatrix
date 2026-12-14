@@ -7,6 +7,7 @@ using Avalonia.Threading;
 using OhMatrix.Core.Audio;
 using OhMatrix.Core.Model;
 using OhMatrix.Core.Theming;
+using OhMatrix.Core.Ui.Appearance;
 using OhMatrix.Core.Ui.Support;
 using OhMatrix.Infra.Logging;
 
@@ -33,7 +34,7 @@ public sealed class AudioCard : Grid {
 
     private readonly TextBlock name = new() {
         FontSize = 15,
-        FontWeight = FontWeight.Medium,
+        FontWeight = Fonts.Normal,
         TextTrimming = TextTrimming.CharacterEllipsis,
     };
 
