@@ -574,9 +574,10 @@ public sealed partial class RoomInfoPanel : Grid {
             // moment to answer, so the bar moves with each one.
             content.Children.Add(Explain(c, controller.T("common.progress",
                 ("checked", p.Checked), ("total", p.Total))));
-            if (p.Checking is { } name)
+            var checking = p.Checking;
+            if (checking != null)
                 content.Children.Add(Explain(c,
-                    controller.T("common.checking", ("name", name))));
+                    controller.T("common.checking", ("name", checking))));
             content.Children.Add(new ProgressBar {
                 Minimum = 0,
                 Maximum = Math.Max(1, p.Total),
@@ -1247,7 +1248,8 @@ public sealed partial class RoomInfoPanel : Grid {
                 OpenMembers));
         // A direct chat is with one other person: the groups shared with
         // them are a page of this info.
-        if (room.IsDirect && OtherPerson(details) is { } other)
+        var other = room.IsDirect ? OtherPerson(details) : null;
+        if (other != null)
             content.Children.Add(Row(c, "users", controller.T("common.title"),
                 () => OpenCommon(other.UserId), CommonValue(other.UserId),
                 chevron: true));
@@ -1754,15 +1756,17 @@ public sealed partial class RoomInfoPanel : Grid {
     // level when it is none of the usual ones.
     private string? TagOf(RoomMemberInfo m)
     {
-        if (m.Power is { } power) {
-            if (power == 100)
+        var power = m.Power;
+        if (power != null) {
+            var level = power.Value;
+            if (level == 100)
                 return controller.T("role.admin");
-            if (power == 50)
+            if (level == 50)
                 return controller.T("role.moderator");
-            if (power > 100)
-                return LevelLabel(power);
-            return power > 0
-                ? controller.T("level.custom", ("n", power))
+            if (level > 100)
+                return LevelLabel(level);
+            return level > 0
+                ? controller.T("level.custom", ("n", level))
                 : null;
         }
 

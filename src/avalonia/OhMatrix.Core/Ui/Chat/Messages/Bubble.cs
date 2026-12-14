@@ -75,8 +75,9 @@ public sealed class Bubble : Border {
         if (block.SelectionStart == block.SelectionEnd)
             return;
         // The press is in the bubble; it is taken into the text's own space.
-        var inside = this.TranslatePoint(press, block) is { } local
-                     && new Rect(block.Bounds.Size).Contains(local);
+        var local = this.TranslatePoint(press, block);
+        var inside = local != null &&
+                     new Rect(block.Bounds.Size).Contains(local.Value);
         if (!inside)
             block.SelectionStart = block.SelectionEnd;
     }

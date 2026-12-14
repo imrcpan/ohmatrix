@@ -11,6 +11,8 @@ namespace OhMatrix.Tests.Engine;
 // Against a real homeserver: set OHMATRIX_TEST_HOMESERVER (a test server with the user test / 123456, open registration with no steps).
 [Collection("homeserver")]
 public class MatrixAuthEngineTests {
+    private static readonly Logger logger = Logger.GetDefault();
+
     private static string Server()
     {
         var url =
@@ -93,7 +95,7 @@ public class MatrixAuthEngineTests {
         await third.Restore(old);
         Assert.Equal(old.UserId, third.Client!.UserId());
         Assert.Contains("crypto store belongs to another device",
-            Logger.GetDefault().ReadLog());
+            logger.ReadLog());
         await third.Logout();
     }
 
