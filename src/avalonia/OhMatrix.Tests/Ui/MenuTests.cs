@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.VisualTree;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -14,7 +15,7 @@ namespace OhMatrix.Tests.Ui;
 
 public class MenuTests {
     private static (Window Window, Border Anchor) Setup(string theme,
-        double anchorTop)
+        double anchorTop, double height = 400)
     {
         var anchor = new Border {
             Width = 120,
@@ -31,7 +32,7 @@ public class MenuTests {
         var window = new Window {
             Content = root,
             Width = 480,
-            Height = 400
+            Height = height
         };
         window.Show();
         return (window, anchor);
@@ -116,6 +117,42 @@ public class MenuTests {
             Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             scroller.VerticalScrollBarVisibility
         );
+    }
+
+    [AvaloniaFact]
+    public void A_long_menu_builds_its_rows_as_it_is_scrolled()
+    {
+        var (window, anchor) = Setup("light", 40);
+        var menu = new Menu();
+        menu.Show(anchor, window, Items(300));
+        window.UpdateLayout();
+        // The rows in sight, and some more: not the three hundred.
+        Assert.InRange(menu.Rows.Count, 20, 100);
+        // Scrolled down, the rows that come into view are there.
+        for (var i = 0; i < 60; i++) {
+            menu.Scroller.Offset = new Vector(0,
+                menu.Scroller.Offset.Y + 400);
+            window.UpdateLayout();
+        }
+
+        Assert.Equal(300, menu.Rows.Count);
+        Assert.Contains(
+            menu.Rows[^1].GetVisualDescendants().OfType<TextBlock>(),
+            t => t.Text == "Item 299");
+    }
+
+    [AvaloniaFact]
+    public void The_rows_in_sight_of_a_long_menu_open_within_a_moment()
+    {
+        var (window, anchor) = Setup("light", 40, 1200);
+        using var clock = new FrameClock();
+        var menu = new Menu();
+        menu.Show(anchor, window, Items(300));
+        window.UpdateLayout();
+        var took = clock.Finish();
+        // One after another, but all of them within a tenth of a second: a row
+        // at a time over a score of rows would be a second of waiting.
+        Assert.InRange(took, 300, 800);
     }
 
     // Writes the menu to a picture when OHMATRIX_MENU_SHEET names a file, to look at it.

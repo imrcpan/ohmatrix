@@ -21,7 +21,13 @@ internal sealed class MenuPop {
     private const double CloseSeconds = 0.15;
     private const double CloseFade = 0.15 * 0.8;
     private const double RowClose = 0.1;
+
     private const double Stagger = 0.03;
+
+    // The rows in sight come in one after another, but all of them within this
+    // time: a menu as tall as the window has a score of them, and a wave over
+    // them all, at the step of a few rows, is a wait.
+    private const double Cascade = 0.12;
     private const double FirstRow = 0.06;
     private const double FromScale = 0.5;
     private const double FromShift = -8;
@@ -49,6 +55,15 @@ internal sealed class MenuPop {
     private readonly Tween size = new(FromScale);
     private List<Row> rows = [];
 
+    // The rows that are seen (a range of `rows`) are the ones that move: with
+    // a hundred rows, the others are not worth a frame. The rows above them
+    // are in place at once, and the rows below come in place when the seen
+    // ones have: they are out of sight, and a menu that is long takes no
+    // longer to open for them.
+    private int seenFrom;
+    private int seenTo = int.MaxValue;
+    private bool belowWaiting;
+
     // A motion is running, and which one: a motion that was replaced stops at
     // its next frame, when it sees that it is not the one any more.
     private bool running;
@@ -72,38 +87,86 @@ internal sealed class MenuPop {
     /// Shows the menu with <paramref name="items"/> as its rows, growing from <paramref name="origin"/> (the corner it opens from). If it is on
     /// its way out it turns round from where it is; otherwise it starts from nothing.
     /// </summary>
-    public void Open(IReadOnlyList<Control> items, RelativePoint origin)
+    public void Open(IReadOnlyList<Control> items, RelativePoint origin,
+        int seenFrom = 0, int seenTo = int.MaxValue)
     {
         closing = false;
         onGone = null;
         surface.RenderTransformOrigin = origin;
         Attach(items);
+        SetSeen(seenFrom, seenTo);
         fade.Go(1, Seconds(OpenFade), Curves.EaseOut);
         size.Go(1, Seconds(OpenSeconds), Curves.Overshoot);
+        var inSight = this.seenTo - this.seenFrom;
+        var step = inSight > 1
+            ? Math.Min(Stagger, Cascade / (inSight - 1))
+            : Stagger;
         for (var i = 0; i < rows.Count; i++) {
             var row = rows[i];
-            var wait = Seconds(FirstRow + i * Stagger);
-            row.Fade.Go(1, Seconds(RowFade), Curves.Ease, wait);
-            row.Shift.Go(0, Seconds(OpenSeconds), Curves.Overshoot, wait);
+            if (i < this.seenFrom) {
+                // Above what is seen: open already.
+                row.Fade.Rest(1);
+                row.Shift.Rest(0);
+            } else if (i < this.seenTo) {
+                var wait = Seconds(FirstRow + (i - this.seenFrom) * step);
+                row.Fade.Go(1, Seconds(RowFade), Curves.Ease, wait);
+                row.Shift.Go(0, Seconds(OpenSeconds), Curves.Overshoot, wait);
+            } else {
+                // Below: closed until the rows that are seen have opened.
+                row.Fade.Rest(0);
+                row.Shift.Rest(FromShift);
+                belowWaiting = true;
+            }
         }
 
+        Apply(true);
         Begin();
     }
 
+    // The rows that move, as a range of the rows there are.
+    private void SetSeen(int from, int to)
+    {
+        seenFrom = Math.Clamp(from, 0, rows.Count);
+        seenTo = Math.Clamp(to, seenFrom, rows.Count);
+        belowWaiting = false;
+    }
+
+    // The rows below the seen ones open at once.
+    private void OpenBelow()
+    {
+        belowWaiting = false;
+        for (var i = seenTo; i < rows.Count; i++) {
+            rows[i].Fade.Rest(1);
+            rows[i].Shift.Rest(0);
+        }
+
+        Apply(true);
+    }
+
     /// <summary>Takes the menu away: it shrinks back and fades, and <paramref name="onGone"/> is called when it has gone.</summary>
-    public void Close(Action onGone)
+    public void Close(Action onGone, int seenFrom = 0,
+        int seenTo = int.MaxValue)
     {
         if (closing)
             return;
         closing = true;
         this.onGone = onGone;
+        SetSeen(seenFrom, seenTo);
         fade.Go(0, Seconds(CloseFade), Curves.Ease);
         size.Go(FromScale, Seconds(CloseSeconds), Curves.EaseIn);
-        foreach (var row in rows) {
-            row.Fade.Go(0, Seconds(RowClose), Curves.Ease);
-            row.Shift.Go(FromShift, Seconds(RowClose), Curves.Ease);
+        for (var i = 0; i < rows.Count; i++) {
+            var row = rows[i];
+            if (i >= this.seenFrom && i < this.seenTo) {
+                row.Fade.Go(0, Seconds(RowClose), Curves.Ease);
+                row.Shift.Go(FromShift, Seconds(RowClose), Curves.Ease);
+            } else {
+                // Out of sight: closed at once.
+                row.Fade.Rest(0);
+                row.Shift.Rest(FromShift);
+            }
         }
 
+        Apply(true);
         Begin();
     }
 
@@ -121,7 +184,7 @@ internal sealed class MenuPop {
             row.Shift.Rest(FromShift);
         }
 
-        Apply();
+        Apply(true);
     }
 
     // The rows of the menu are the ones it is given. Rows that are new start
@@ -133,7 +196,9 @@ internal sealed class MenuPop {
                 .All(same => same))
             return;
         rows = [.. items.Select(item => new Row(item))];
-        Apply();
+        seenFrom = 0;
+        seenTo = rows.Count;
+        Apply(true);
     }
 
     // Starts the motion, unless it is running already: the running one sees
@@ -167,11 +232,13 @@ internal sealed class MenuPop {
     {
         fade.Step(now);
         size.Step(now);
-        foreach (var row in rows) {
-            row.Fade.Step(now);
-            row.Shift.Step(now);
+        for (var i = seenFrom; i < seenTo; i++) {
+            rows[i].Fade.Step(now);
+            rows[i].Shift.Step(now);
         }
 
+        if (belowWaiting && !closing && !SeenMoving())
+            OpenBelow();
         Apply();
         if (Moving() && Motion.Frames(surface, next))
             return;
@@ -179,8 +246,15 @@ internal sealed class MenuPop {
         Finish();
     }
 
-    private bool Moving() =>
-        fade.Moving || size.Moving || rows.Any(r => r.Moving);
+    private bool SeenMoving()
+    {
+        for (var i = seenFrom; i < seenTo; i++)
+            if (rows[i].Moving)
+                return true;
+        return false;
+    }
+
+    private bool Moving() => fade.Moving || size.Moving || SeenMoving();
 
     // Puts all that moves where it is sent, at once.
     private void Settle()
@@ -192,7 +266,10 @@ internal sealed class MenuPop {
             row.Shift.Rest(row.Shift.Target);
         }
 
-        Apply();
+        // Rows that were waiting for the seen ones are in place too.
+        if (belowWaiting && !closing)
+            OpenBelow();
+        Apply(true);
         Finish();
     }
 
@@ -209,7 +286,7 @@ internal sealed class MenuPop {
 
     // Draws the menu as it is now. A transform is set only while something is
     // off its place, so that what is in place is drawn sharp.
-    private void Apply()
+    private void Apply(bool all = false)
     {
         surface.Opacity = Math.Clamp(fade.Value, 0, 1);
         if (size.Moving || size.Value != 1) {
@@ -219,14 +296,22 @@ internal sealed class MenuPop {
         } else
             surface.RenderTransform = null;
 
-        foreach (var row in rows) {
-            row.Control.Opacity = Math.Clamp(row.Fade.Value, 0, 1);
-            if (row.Shift.Moving || row.Shift.Value != 0) {
-                row.Transform.Y = row.Shift.Value;
-                row.Control.RenderTransform = row.Transform;
-            } else
-                row.Control.RenderTransform = null;
-        }
+        // While it moves only the seen rows change: a hundred rows are a
+        // hundred writes for each frame.
+        var from = all ? 0 : seenFrom;
+        var to = all ? rows.Count : seenTo;
+        for (var i = from; i < to; i++)
+            Draw(rows[i]);
+    }
+
+    private static void Draw(Row row)
+    {
+        row.Control.Opacity = Math.Clamp(row.Fade.Value, 0, 1);
+        if (row.Shift.Moving || row.Shift.Value != 0) {
+            row.Transform.Y = row.Shift.Value;
+            row.Control.RenderTransform = row.Transform;
+        } else
+            row.Control.RenderTransform = null;
     }
 
     // What a time of the reference page is now: none when motion is off, and

@@ -68,6 +68,25 @@ public sealed class Menu : IOverlay {
         Margin = new Thickness(2)
     };
 
+    // The rows of a long menu that are not built yet: a blank of their height
+    // at the end of the list, and the rows going in as they come into view. A
+    // menu of every font of the machine is hundreds of rows, and laying them
+    // all out at once is a stop of a tenth of a second when it opens.
+    private readonly Border tail = new() {
+        IsHitTestVisible = false
+    };
+
+    private readonly StackPanel column = new();
+
+    // A menu with more rows than this is built as it is looked at: this many
+    // at first, then another part when the end comes near.
+    private const int LazyFrom = 60;
+    private const int Chunk = 40;
+
+    private IReadOnlyList<MenuItem>? items;
+    private ColorTokens colors;
+    private int built;
+
     // The menu pops as the reference page's button 1 does: it grows from the
     // corner it opens from, and its rows come down one after the other.
     private readonly MenuPop pop;
@@ -75,7 +94,9 @@ public sealed class Menu : IOverlay {
     public Menu()
     {
         pop = new MenuPop(surface);
-        scroller.Content = rows;
+        column.Children.Add(rows);
+        column.Children.Add(tail);
+        scroller.Content = column;
         clip.Child = scroller;
         surface.Child = clip;
         shade.Children.Add(surface);
@@ -85,6 +106,7 @@ public sealed class Menu : IOverlay {
                 !ReferenceEquals(v, surface))
                 Close();
         };
+        scroller.ScrollChanged += (_, _) => FillMore();
         shade.KeyDown += (_, e) => {
             if (e.Key == Key.Escape)
                 Close();
@@ -181,8 +203,12 @@ public sealed class Menu : IOverlay {
         // It grows from the corner at the anchor or the pointer: the left or
         // the right one, the top one when it opens below and the bottom one
         // when above.
+        // It opens at the top of its rows; only the ones in sight move.
+        scroller.Offset = default;
+        var (seenFrom, seenTo) = Seen(0, place.Height);
         pop.Open(rows.Children, new RelativePoint(right ? 1 : 0,
-            place.Top < origin.Y ? 1 : 0, RelativeUnit.Relative));
+                place.Top < origin.Y ? 1 : 0, RelativeUnit.Relative), seenFrom,
+            seenTo);
         shade.Focus();
     }
 
@@ -192,7 +218,32 @@ public sealed class Menu : IOverlay {
         if (shade.Parent == null || pop.Closing)
             return;
         shade.IsHitTestVisible = false;
-        pop.Close(Remove);
+        var height = scroller.Viewport.Height > 0
+            ? scroller.Viewport.Height
+            : scroller.MaxHeight;
+        var (seenFrom, seenTo) = Seen(scroller.Offset.Y, height);
+        pop.Close(Remove, seenFrom, seenTo);
+    }
+
+    // The rows in sight when the menu shows `height` of its rows from `top`:
+    // from the first to the one after the last. A row is as high as it was
+    // measured.
+    private (int From, int To) Seen(double top, double height)
+    {
+        var from = rows.Children.Count;
+        var to = 0;
+        var y = rows.Margin.Top;
+        for (var i = 0; i < rows.Children.Count; i++) {
+            var h = rows.Children[i].DesiredSize.Height;
+            if (y + h > top && y < top + height) {
+                from = Math.Min(from, i);
+                to = i + 1;
+            }
+
+            y += h;
+        }
+
+        return from > to ? (0, rows.Children.Count) : (from, to);
     }
 
     // Takes it away without a motion: for a page that is thrown away.
@@ -210,15 +261,42 @@ public sealed class Menu : IOverlay {
     private double Measure(int count)
     {
         rows.Measure(new Size(Width, double.PositiveInfinity));
-        return Math.Max(rows.DesiredSize.Height + 4, count * MenuStyle.Row + 4);
+        var content = rows.DesiredSize.Height + tail.Height + 4;
+        return Math.Max(content, count * MenuStyle.Row + 4);
     }
 
     private void Build(Control anchor, IReadOnlyList<MenuItem> items,
         ColorTokens colors)
     {
+        this.items = items;
+        this.colors = colors;
         rows.Children.Clear();
-        foreach (var item in items)
-            rows.Children.Add(MakeRow(item, colors));
+        built = 0;
+        Fill(items.Count <= LazyFrom ? items.Count : LazyFrom);
+    }
+
+    // The rows up to `upTo`, and the blank of those still to come.
+    private void Fill(int upTo)
+    {
+        if (items == null)
+            return;
+        upTo = Math.Clamp(upTo, built, items.Count);
+        for (var i = built; i < upTo; i++)
+            rows.Children.Add(MakeRow(items[i], colors));
+        built = upTo;
+        tail.Height = (items.Count - built) * MenuStyle.Row;
+    }
+
+    // More rows as the list is scrolled: the scroll bar has the height of all
+    // of them, so that it is the same one whatever has been built. A row is at
+    // least as high as a row of a line, so this builds a few more than it must.
+    private void FillMore()
+    {
+        if (items == null || built >= items.Count)
+            return;
+        var want = scroller.Offset.Y + scroller.Viewport.Height * 2;
+        while (built < items.Count && built * MenuStyle.Row < want)
+            Fill(Math.Min(items.Count, built + Chunk));
     }
 
     private Control MakeRow(MenuItem item, ColorTokens colors)
