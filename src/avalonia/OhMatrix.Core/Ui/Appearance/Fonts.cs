@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Avalonia;
 using Avalonia.Media;
@@ -8,10 +9,14 @@ using OhMatrix.Core.Model;
 
 namespace OhMatrix.Core.Ui.Appearance;
 
-/// <summary>The fonts of the interface: the system UI fonts (SF on Apple, Segoe UI on Windows, the platform default elsewhere; the stack of theme.tsx) unless the person chose an installed one.</summary>
+/// <summary>The fonts of the interface: the system UI font (SF on Apple, Segoe UI on Windows, the one the desktop of Linux sets; the stack of theme.tsx) unless the person chose an installed one.</summary>
 public static class Fonts {
-    private const string Stack =
-        "-apple-system, BlinkMacSystemFont, SF Pro Text, Segoe UI Variable Text, Segoe UI, system-ui, Helvetica Neue, sans-serif";
+    // The fallbacks of a text, the last of which is the system's own font. On
+    // Linux the system's own is the one the desktop sets for its interface,
+    // or else the one fontconfig answers for sans-serif: the names of the
+    // other systems mean nothing there, and fontconfig gives a font for the
+    // first of them whether it has it or not.
+    private static readonly string Stack = SystemStack();
 
     // The families of the interface and of code end in a name that no font
     // has, and that is new each time the fonts or the weights change. The
@@ -291,6 +296,199 @@ public static class Fonts {
     private static string? Named(string? name)
     {
         return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    // The names of the system's font: the stack of theme.tsx on the systems
+    // it is written for, and on Linux the font the desktop sets.
+    private static string SystemStack()
+    {
+        if (!OperatingSystem.IsLinux())
+            return "-apple-system, BlinkMacSystemFont, SF Pro Text, " +
+                   "Segoe UI Variable Text, Segoe UI, system-ui, " +
+                   "Helvetica Neue, sans-serif";
+        var desktop = DesktopFont();
+        return desktop == null ? "sans-serif" : desktop + ", sans-serif";
+    }
+
+    // The font a Linux desktop sets for its own text. Each keeps it where its
+    // own settings live: KDE in kdeglobals, Xfce in the xsettings of xfconf,
+    // LXQt in lxqt.conf, and the GTK desktops (GNOME, Cinnamon, MATE, Unity,
+    // Budgie) in gsettings, or in the settings of a GTK toolkit when nothing
+    // answers there. Null when no desktop sets one, and fontconfig's own is
+    // the system's.
+    private static string? DesktopFont()
+    {
+        var config = Environment.GetFolderPath(
+            Environment.SpecialFolder.ApplicationData);
+        if (config.Length == 0)
+            return null;
+        var desktop = DesktopName();
+        var kde = IniValue(Path.Combine(config, "kdeglobals"), "General",
+            "font");
+        var xfce = XfceFont(Path.Combine(config, "xfce4", "xfconf",
+            "xfce-perchannel-xml", "xsettings.xml"));
+        var gtk = IniValue(Path.Combine(config, "gtk-4.0", "settings.ini"),
+                      "Settings", "gtk-font-name") ??
+                  IniValue(Path.Combine(config, "gtk-3.0", "settings.ini"),
+                      "Settings", "gtk-font-name");
+        var lxqt = IniValue(Path.Combine(config, "lxqt", "lxqt.conf"),
+            "General", "font");
+        var value = desktop switch {
+            "kde" => kde ?? gtk ?? xfce ?? lxqt,
+            "xfce" => xfce ?? gtk ?? kde ?? lxqt,
+            "lxqt" => lxqt ?? kde ?? gtk ?? xfce,
+            "gnome" or "cinnamon" or "mate" =>
+                GtkFont(desktop) ?? gtk ?? kde ?? xfce ?? lxqt,
+            // The other desktops set no font of their own, and a GTK one
+            // that is there is the one their applications use.
+            _ => kde ?? xfce ?? gtk ?? lxqt,
+        };
+        return value == null ? null : FamilyOf(value);
+    }
+
+    // Which desktop the session is: from the names the session gives itself.
+    private static string DesktopName()
+    {
+        var names =
+            (Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP") ??
+             "") + " " +
+            (Environment.GetEnvironmentVariable("XDG_SESSION_DESKTOP") ??
+             "") + " " +
+            (Environment.GetEnvironmentVariable("DESKTOP_SESSION") ?? "");
+        names = names.ToLowerInvariant();
+        if (names.Contains("kde") || names.Contains("plasma"))
+            return "kde";
+        if (names.Contains("xfce"))
+            return "xfce";
+        if (names.Contains("lxqt"))
+            return "lxqt";
+        if (names.Contains("cinnamon"))
+            return "cinnamon";
+        if (names.Contains("mate"))
+            return "mate";
+        if (names.Contains("gnome") || names.Contains("unity") ||
+            names.Contains("budgie") || names.Contains("pantheon"))
+            return "gnome";
+        return "";
+    }
+
+    // The font the GTK desktops keep in gsettings, which is where their
+    // settings go: the schema of the desktop, and the value it answers with,
+    // between quotes.
+    private static string? GtkFont(string desktop)
+    {
+        var schema = desktop switch {
+            "cinnamon" => "org.cinnamon.desktop.interface",
+            "mate" => "org.mate.interface",
+            _ => "org.gnome.desktop.interface",
+        };
+        var value = Run("gsettings", "get", schema, "font-name");
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    // The font Xfce keeps in its xsettings: the value of the property Gtk's
+    // FontName of the channel.
+    internal static string? XfceFont(string file)
+    {
+        try {
+            var doc = global::System.Xml.Linq.XDocument.Load(file);
+            return doc.Descendants("property")
+                .Where(p => (string?)p.Attribute("name") == "Gtk")
+                .SelectMany(p => p.Elements("property"))
+                .Where(p => (string?)p.Attribute("name") == "FontName")
+                .Select(p => (string?)p.Attribute("value"))
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+        } catch (IOException) {
+            return null;
+        } catch (UnauthorizedAccessException) {
+            return null;
+        } catch (global::System.Xml.XmlException) {
+            return null;
+        }
+    }
+
+    // What a command of the system answers, or null when it is not there or
+    // takes too long.
+    private static string? Run(string command, params string[] args)
+    {
+        ProcessStartInfo info = new(command) {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in args)
+            info.ArgumentList.Add(arg);
+        try {
+            using var process = Process.Start(info);
+            if (process == null)
+                return null;
+            // The answer is short: it waits in the pipe while the command ends.
+            if (!process.WaitForExit(500)) {
+                process.Kill();
+                return null;
+            }
+
+            var text = process.StandardOutput.ReadToEnd().Trim();
+            return text.Length == 0 ? null : text;
+        } catch (global::System.ComponentModel.Win32Exception) {
+            return null;
+        } catch (InvalidOperationException) {
+            return null;
+        } catch (IOException) {
+            return null;
+        }
+    }
+
+    // The value of a key in a section of an ini file, or null when the file
+    // or the key is not there.
+    internal static string? IniValue(string file, string section, string key)
+    {
+        string[] lines;
+        try {
+            lines = File.ReadAllLines(file);
+        } catch (IOException) {
+            return null;
+        } catch (UnauthorizedAccessException) {
+            return null;
+        }
+
+        var inside = false;
+        foreach (var raw in lines) {
+            var line = raw.Trim();
+            if (line.StartsWith('[')) {
+                inside = line == $"[{section}]";
+                continue;
+            }
+
+            if (!inside)
+                continue;
+            var at = line.IndexOf('=');
+            if (at >= 0 && line[..at].Trim() == key)
+                return line[(at + 1)..].Trim();
+        }
+
+        return null;
+    }
+
+    // The family of a font description: "Noto Sans,10,-1,..." as KDE writes
+    // it, "Noto Sans 10" as Pango does, or that between quotes as gsettings
+    // answers it.
+    internal static string FamilyOf(string description)
+    {
+        description = description.Trim().Trim('\'', '"');
+        var at = description.IndexOf(',');
+        if (at >= 0)
+            return description[..at].Trim();
+        var space = description.LastIndexOf(' ');
+        if (space > 0) {
+            var size = description[(space + 1)..];
+            if (size.Length > 0 &&
+                size.All(c => char.IsDigit(c) || c == '.'))
+                return description[..space].Trim();
+        }
+
+        return description.Trim();
     }
 
     /// <summary>

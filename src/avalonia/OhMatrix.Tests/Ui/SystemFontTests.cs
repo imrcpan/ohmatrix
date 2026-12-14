@@ -1,0 +1,71 @@
+using OhMatrix.Core.Ui.Appearance;
+using Xunit;
+
+namespace OhMatrix.Tests.Ui;
+
+public class SystemFontTests {
+    [Theory]
+    [InlineData("Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0",
+        "Noto Sans")]
+    [InlineData("Noto Sans,  10", "Noto Sans")]
+    [InlineData("Noto Sans 10", "Noto Sans")]
+    [InlineData("Cantarell 11", "Cantarell")]
+    [InlineData("'Noto Sans 11'", "Noto Sans")]
+    [InlineData("Noto Sans", "Noto Sans")]
+    public void The_family_is_the_one_at_the_start_of_a_description(
+        string description, string family)
+    {
+        Assert.Equal(family, Fonts.FamilyOf(description));
+    }
+
+    [Fact]
+    public void An_ini_file_gives_the_value_of_a_key_of_its_section()
+    {
+        var file = Path.Combine(Path.GetTempPath(),
+            "ohm-ini-" + Guid.NewGuid().ToString("N"));
+        try {
+            File.WriteAllText(file,
+                "[General]\nfont=Noto Sans,10\n[Other]\nfont=Adwaita Sans\n");
+            Assert.Equal("Noto Sans,10",
+                Fonts.IniValue(file, "General", "font"));
+            Assert.Equal("Adwaita Sans",
+                Fonts.IniValue(file, "Other", "font"));
+            Assert.Null(Fonts.IniValue(file, "Missing", "font"));
+            Assert.Null(Fonts.IniValue(file, "General", "fontName"));
+        } finally {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void Xfce_keeps_its_font_in_the_xsettings_of_its_channel()
+    {
+        var file = Path.Combine(Path.GetTempPath(),
+            "ohm-xsettings-" + Guid.NewGuid().ToString("N"));
+        try {
+            File.WriteAllText(file,
+                "<channel name=\"xsettings\">\n" +
+                "  <property name=\"Gtk\" type=\"empty\">\n" +
+                "    <property name=\"FontName\" type=\"string\" " +
+                "value=\"Noto Sans 10\"/>\n" +
+                "  </property>\n" +
+                "</channel>\n");
+            Assert.Equal("Noto Sans 10", Fonts.XfceFont(file));
+            Assert.Null(Fonts.XfceFont(file + ".missing"));
+        } finally {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void The_system_font_of_linux_is_taken_from_its_config()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        // The names of the other systems are not the system's own: fontconfig
+        // answers for them with a font of its own, whether it has them or
+        // not.
+        Assert.DoesNotContain("-apple-system", Fonts.English.FamilyNames);
+        Assert.DoesNotContain("Segoe UI", Fonts.English.FamilyNames);
+    }
+}
