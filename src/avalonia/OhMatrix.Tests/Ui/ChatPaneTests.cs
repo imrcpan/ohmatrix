@@ -4852,6 +4852,19 @@ public partial class ChatPaneTests {
         }
     }
 
+    private sealed class Failing : ITranslator {
+        public readonly List<string> Asked = [];
+
+        public Task<string?> Translate(string text,
+            TranslationProvider provider,
+            string target)
+        {
+            Asked.Add(text);
+            return Task.FromException<string?>(
+                new TranslationException("Provider: HTTP 500"));
+        }
+    }
+
     private static void UseProvider(AppController controller, bool auto)
     {
         controller.SetPreferences(p => p with {
@@ -4929,6 +4942,72 @@ public partial class ChatPaneTests {
         Assert.Equal(echo.Asked.Count, echo.Asked.Distinct().Count());
         var shown = Translations(pane);
         Assert.InRange(shown, 3, echo.Asked.Count);
+    }
+
+    [AvaloniaFact]
+    public async Task
+        A_failed_automatic_translation_is_tried_twice_and_no_more()
+    {
+        var failing = new Failing();
+        var (_, controller, _, screen) =
+            await Open("light", 1000, translator: failing);
+        controller.SelectRoom("!g");
+        await Task.Delay(50);
+        Dispatcher.UIThread.RunJobs();
+        var pane = FindPane(screen);
+        UseProvider(controller, true);
+        await Task.Delay(200);
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotEmpty(failing.Asked);
+        // Each message on the screen was tried twice, and none a third time.
+        foreach (var body in failing.Asked.Distinct())
+            Assert.Equal(2, failing.Asked.Count(t => t == body));
+        // The reason is shown where the translation would be.
+        Assert.True(Translations(pane) > 0);
+        Assert.Contains(pane.Messages.GetVisualDescendants()
+            .OfType<SelectableTextBlock>(), t => t.Inlines!
+            .OfType<Avalonia.Controls.Documents.Run>()
+            .Any(r => r.Text == "Provider: HTTP 500"));
+        // The rows look again when a setting changes, and a failure is not asked for a third time.
+        var asked = failing.Asked.Count;
+        controller.SetPreferences(p => p with {
+            TranslationAutoTranslate = false
+        });
+        Dispatcher.UIThread.RunJobs();
+        controller.SetPreferences(p => p with {
+            TranslationAutoTranslate = true
+        });
+        await Task.Delay(100);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(asked, failing.Asked.Count);
+    }
+
+    [AvaloniaFact]
+    public async Task
+        The_failures_of_a_page_are_tried_again_when_it_is_loaded_again()
+    {
+        var failing = new Failing();
+        var (_, controller, _, screen) =
+            await Open("light", 1000, translator: failing);
+        controller.SelectRoom("!g");
+        await Task.Delay(50);
+        Dispatcher.UIThread.RunJobs();
+        UseProvider(controller, true);
+        await Task.Delay(200);
+        Dispatcher.UIThread.RunJobs();
+        var first = failing.Asked.ToList();
+        Assert.NotEmpty(first);
+        foreach (var body in first.Distinct())
+            Assert.Equal(2, first.Count(t => t == body));
+        // Another page, and back: the failures start over.
+        controller.SelectRoom("!d");
+        await Task.Delay(100);
+        Dispatcher.UIThread.RunJobs();
+        controller.SelectRoom("!g");
+        await Task.Delay(200);
+        Dispatcher.UIThread.RunJobs();
+        foreach (var body in first.Distinct())
+            Assert.Equal(4, failing.Asked.Count(t => t == body));
     }
 
     [AvaloniaFact]

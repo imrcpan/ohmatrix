@@ -20,8 +20,17 @@ public sealed partial class ChatPane {
         public required string Target;
         public bool Auto;
         public bool Loading;
+
         public string? Text;
+
+        // A failure keeps its reason in Text while the page is shown, but it is not a translation: it is never asked for again once the
+        // attempts of this page are used up, and it is forgotten when the page is loaded again.
+        public bool Failed;
+        public int Attempts;
     }
+
+    /// <summary>The attempts one message gets on a page before a failure is left alone until the page is loaded again.</summary>
+    private const int TranslationAttempts = 2;
 
     private readonly Dictionary<string, Translated> translations = [];
 
@@ -111,12 +120,17 @@ public sealed partial class ChatPane {
     private async Task Translate(MessageEntry entry, string target, bool auto)
     {
         var item = entry.Item;
+        var known = translations.GetValueOrDefault(item.Id);
+        var same = known != null && known.Body == item.Body;
+        // A failure is shown while the page is loaded, but it is not a translation: the next attempt does not show it.
+        var kept = same && !known!.Failed;
         var state = new Translated {
             Body = item.Body,
             Target = target,
             Auto = auto,
             Loading = true,
-            Text = translations.GetValueOrDefault(item.Id)?.Text,
+            Text = kept ? known!.Text : null,
+            Attempts = same ? known!.Attempts + 1 : 1,
         };
         translations[item.Id] = state;
         ShowTranslation(entry);
@@ -126,15 +140,46 @@ public sealed partial class ChatPane {
             if (result == null && !auto)
                 controller.ShowNotice(controller.T("translation.same"));
         } catch (TranslationException e) {
-            // By itself it puts the reason where the translation would be; asked for, it is a notice.
-            if (auto)
+            // By itself it puts the reason where the translation would be; asked for, it is a notice. Either way it is not kept as a
+            // translation, and it is not written to the cache.
+            if (auto) {
                 state.Text = e.Message;
-            else
+                state.Failed = true;
+            } else {
                 controller.ShowNotice(e.Message, NoticeKind.Error);
+            }
         } finally {
             state.Loading = false;
             ShowTranslation(entry);
         }
+
+        // One more attempt by itself; after that the failure is left alone until the page is loaded again. The page may have changed
+        // while the request was out: the message is then tried with the entry the page has now, or forgotten when it is not there.
+        if (!state.Failed || translations.GetValueOrDefault(item.Id) != state ||
+            state.Attempts >= TranslationAttempts)
+            return;
+        var current = messagesById.GetValueOrDefault(item.Id);
+        if (current == null || current.Item.Body != item.Body)
+            translations.Remove(item.Id);
+        else
+            _ = Translate(current, target, true);
+    }
+
+    // Drops the failures of the page that is left: the messages are tried again at once when the page is loaded again.
+    private void ForgetFailures()
+    {
+        List<string>? gone = null;
+        foreach (var (id, state) in translations) {
+            if (!state.Failed)
+                continue;
+            gone ??= [];
+            gone.Add(id);
+        }
+
+        if (gone == null)
+            return;
+        foreach (var id in gone)
+            translations.Remove(id);
     }
 
     // Asks for the language to translate into: every language by its own name; the one chosen is kept and the message is translated at once.

@@ -225,6 +225,7 @@ public sealed partial class ChatPane {
                 messageEntries.Clear();
                 containers.Clear();
                 realizedMessages.Clear();
+                ForgetFailures();
             }
 
             if (roomChanged ||
