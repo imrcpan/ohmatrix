@@ -495,8 +495,26 @@ public static class Fonts {
     private static string EnglishFamily(string family)
     {
         var answer = Run("fc-match", "--format",
-            "%{family}\t%{familylang}\n", family);
+            "%{family}\t%{familylang}\n", FamilyPattern(family));
         return answer == null ? family : EnglishFamilyOf(answer, family);
+    }
+
+    // The fontconfig pattern that asks for a family by its name. A bare name is
+    // a pattern of its own language: "-" starts the size ("苹方-简" is the
+    // family "苹方" at the size "简"), "," starts the next family, ":" the
+    // properties and "=" a value, so a name that has one of them is matched
+    // as something else and fontconfig answers with its fallback. Named by
+    // the family property, with those signs escaped, it is taken as it is.
+    internal static string FamilyPattern(string family)
+    {
+        var text = new StringBuilder(":family=");
+        foreach (var c in family) {
+            if (c is '\\' or '-' or ',' or ':' or '=')
+                text.Append('\\');
+            text.Append(c);
+        }
+
+        return text.ToString();
     }
 
     // The English name in what fc-match answers: the names of the matched

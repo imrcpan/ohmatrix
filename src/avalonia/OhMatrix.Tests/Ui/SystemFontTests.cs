@@ -64,6 +64,10 @@ public class SystemFontTests {
         "HarmonyOS Sans SC", "HarmonyOS Sans SC")]
     [InlineData("鸿蒙黑体,HarmonyOS Sans SC\tzh-cn,en", "鸿蒙黑体",
         "HarmonyOS Sans SC")]
+    // A localised name that has a hyphen, with the answer for it once it is
+    // asked for by its family property.
+    [InlineData("HarmonyOS Sans SC,苹方-简,鸿蒙黑体\ten,zh-cn,zh-cn", "苹方-简",
+        "HarmonyOS Sans SC")]
     [InlineData("Noto Sans\ten", "Noto Sans", "Noto Sans")]
     // fc-match answers with another font when it does not know the name.
     [InlineData("Noto Sans\ten", "苹方-简", "苹方-简")]
@@ -73,6 +77,18 @@ public class SystemFontTests {
         string answer, string requested, string name)
     {
         Assert.Equal(name, Fonts.EnglishFamilyOf(answer, requested));
+    }
+
+    [Theory]
+    [InlineData("Noto Sans", ":family=Noto Sans")]
+    [InlineData("苹方-简", @":family=苹方\-简")]
+    [InlineData("A,B", @":family=A\,B")]
+    [InlineData("A:B=C", @":family=A\:B\=C")]
+    [InlineData(@"A\B", @":family=A\\B")]
+    public void A_family_is_asked_for_by_its_name_with_the_signs_escaped(
+        string family, string pattern)
+    {
+        Assert.Equal(pattern, Fonts.FamilyPattern(family));
     }
 
     [Fact]
