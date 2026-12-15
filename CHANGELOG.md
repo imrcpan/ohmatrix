@@ -4,6 +4,10 @@ All notable changes to OhMatrix are written here, newest first. The text of a ve
 takes the section whose heading is `## [x.y.z]`; a version with no section gets the notes GitHub generates from the commits).
 A version lists what changed since the version before it.
 
+## [1.4.4] - 2026.12.15
+
+Fix escaping errors in font names.
+
 ## [1.4.3] - 2026.12.14
 
 Fix failure in font selection when using localized font names.
