@@ -20,11 +20,10 @@ public sealed partial class CallSignalling {
     public static readonly TimeSpan InviteLifetime = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// How long sending the invitation may take. The library's own requests are given days, so a room that does not take it must not
-    /// leave a call dialling with the microphone on.
+    /// How long a call event may take to send. The library's own requests are
+    /// given days, so a room that does not take it must not hold the call.
     /// </summary>
-    private static readonly TimeSpan InviteSendTimeout =
-        TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(15);
 
     private static readonly TimeSpan CandidateBatch =
         TimeSpan.FromMilliseconds(150);
@@ -36,12 +35,29 @@ public sealed partial class CallSignalling {
     private static readonly TimeSpan CandidateRetryMax =
         TimeSpan.FromSeconds(30);
 
+    private sealed class DescriptionRequest(
+        Func<TaskCompletionSource<bool>, Task> run) {
+        public Func<TaskCompletionSource<bool>, Task> Run { get; } = run;
+
+        public readonly TaskCompletionSource<bool> Done = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private sealed class Live {
         public required CallInfo Info { get; set; }
         public IPeer? Peer;
         public required string Party;
         public string? RemoteParty;
-        public readonly List<IceCandidate> PendingRemote = [];
+
+        public readonly List<(string Party, IceCandidate Candidate)>
+            PendingRemote = [];
+
+        public readonly Queue<DescriptionRequest> DescriptionQueue = new();
+        public DescriptionRequest? ActiveDescription;
+
+        public readonly HashSet<string> RemoteUfrags =
+            new(StringComparer.Ordinal);
+
         public bool RemoteSet;
         public readonly List<IceCandidate> Outgoing = [];
         public Action? StopBatch;
@@ -123,6 +139,9 @@ public sealed partial class CallSignalling {
             return;
         }
 
+        if (!Alive(c))
+            return;
+
         c.Info = c.Info with {
             Issues = c.Info.Issues + 1,
             LastIssue = new CallIssue(transport.Now, where, message),
@@ -159,20 +178,124 @@ public sealed partial class CallSignalling {
         return call == c && c.Alive;
     }
 
-    /// <summary>Sends one event; false when it could not be sent (the failure is in the state and the log).</summary>
-    private async Task<bool> Send(Live c, string type, JsonObject? extra = null)
+    /// <summary>Sends one event; false when it could not be sent in time.</summary>
+    private Task<bool> Send(Live c, string type, JsonObject? extra = null)
     {
-        logger.Debug(() => $"CallSignalling send: {type} {c.Info.RoomId} " +
-                           c.Info.CallId);
+        return SendContent(c, c.Info.RoomId, type, Content(c, extra ?? []));
+    }
+
+    private async Task<bool> SendContent(Live? c, string roomId,
+        string type, JsonObject content)
+    {
+        var callId = Text(content, "call_id") ?? "unknown";
+        logger.Debug(() => $"CallSignalling send: {type} {roomId} {callId}");
         try {
-            await transport.Send(c.Info.RoomId, type, Content(c, extra ?? []));
+            var sending = transport.Send(roomId, type, content);
+            if (!await Before(sending, SendTimeout)) {
+                Fail(c, $"send {type}", new TimeoutException(
+                    $"no answer after {(int)SendTimeout.TotalSeconds} s"));
+                ObserveLateSend(c, type, sending);
+                return false;
+            }
+
+            await sending;
             return true;
         } catch (Exception e) {
-            // A hangup or a candidate that cannot be sent leaves nothing to do but say so: the call goes on, or ends by the other
-            // side's timeout, and the log and the state hold the failure.
             Fail(c, $"send {type}", e);
             return false;
         }
+    }
+
+    private void ObserveLateSend(Live? c, string type, Task sending)
+    {
+        _ = sending.ContinueWith(t => {
+                if (t.IsFaulted) {
+                    var error = t.Exception?.GetBaseException();
+                    if (error != null)
+                        logger.Exception("CallSignalling",
+                            new InvalidOperationException(
+                                $"late send {type}", error));
+                    return;
+                }
+
+                if (t.IsCanceled)
+                    return;
+                if (c == null || (type != "m.call.invite" &&
+                                  type != "m.call.answer"))
+                    return;
+                transport.Later(() => {
+                    _ = Send(c, "m.call.hangup", new JsonObject {
+                        ["reason"] = "user_hangup"
+                    });
+                }, TimeSpan.Zero);
+            }, CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private async Task<bool> Before(Task task, TimeSpan delay)
+    {
+        var expired = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var stop = transport.Later(() => expired.TrySetResult(true), delay);
+        var winner = await Task.WhenAny(task, expired.Task);
+        stop();
+        return winner == task;
+    }
+
+    private Task QueueDescription(Live c,
+        Func<TaskCompletionSource<bool>, Task> run)
+    {
+        var request = new DescriptionRequest(run);
+        if (!Alive(c)) {
+            request.Done.TrySetResult(false);
+            return request.Done.Task;
+        }
+
+        c.DescriptionQueue.Enqueue(request);
+        if (!c.Processing)
+            _ = ProcessDescriptionQueue(c);
+        return request.Done.Task;
+    }
+
+    private async Task ProcessDescriptionQueue(Live c)
+    {
+        if (c.Processing)
+            return;
+        c.Processing = true;
+        try {
+            while (Alive(c) && c.DescriptionQueue.Count > 0) {
+                var request = c.DescriptionQueue.Dequeue();
+                c.ActiveDescription = request;
+                try {
+                    await request.Run(request.Done);
+                    request.Done.TrySetResult(true);
+                } catch (Exception e) {
+                    if (Alive(c))
+                        Fail(c, "description operation", e);
+                    else if (Expected(e))
+                        logger.Exception("CallSignalling", e);
+                    else
+                        logger.Unexpected("CallSignalling", e);
+                    request.Done.TrySetResult(false);
+                } finally {
+                    if (c.ActiveDescription == request)
+                        c.ActiveDescription = null;
+                }
+            }
+        } finally {
+            c.Processing = false;
+            if (Alive(c) && c.DescriptionQueue.Count > 0)
+                _ = ProcessDescriptionQueue(c);
+            else
+                ClearDescriptionQueue(c);
+        }
+    }
+
+    private static void ClearDescriptionQueue(Live c)
+    {
+        while (c.DescriptionQueue.Count > 0)
+            c.DescriptionQueue.Dequeue().Done.TrySetResult(false);
     }
 
     /// <summary>The TURN servers, or none, with what asking for them said kept in the state and told to whoever shows it.</summary>
@@ -420,38 +543,12 @@ public sealed partial class CallSignalling {
                 End(c, EndReason.Unanswered, true);
             }
         }, InviteLifetime);
-        var sending = Send(c, "m.call.invite", extra);
-        if (await Task.WhenAny(sending, Timeout(InviteSendTimeout)) !=
-            sending) {
-            // The room has not taken it, and the library's own requests are given days: the call ends here with the failure on
-            // the screen (the devices stop in End). If it does go out later, it is followed by a hangup, or the other side rings
-            // for a call that is over.
-            Fail(c, "send m.call.invite",
-                new TimeoutException("no answer after 15 s"));
-            End(c, EndReason.Failed, true);
-            _ = sending.ContinueWith(t => {
-                    _ = t.Exception;
-                    if (t.Result && !Alive(c)) {
-                        _ = Send(c, "m.call.hangup", new JsonObject {
-                            ["reason"] = "user_hangup"
-                        });
-                    }
-                }, CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            return;
-        }
-
-        var sent = await sending;
+        var sent = await Send(c, "m.call.invite", extra);
         if (!Alive(c)) {
-            // The invitation went out after the call was hung up here: the room is told, or the other side would ring for a call
-            // that is already over (the hangup it saw before the invitation found no call to end).
-            if (sent) {
+            if (sent)
                 _ = Send(c, "m.call.hangup", new JsonObject {
                     ["reason"] = "user_hangup"
                 });
-            }
-
             return;
         }
 
@@ -468,7 +565,10 @@ public sealed partial class CallSignalling {
     {
         var c = call;
         if (c == null || !c.Info.Incoming ||
-            c.Info.Phase != CallPhase.Ringing || c.Offer == null)
+            c.Info.Phase != CallPhase.Ringing)
+            return;
+        var offer = c.Offer;
+        if (offer == null)
             return;
         c.StopTimer?.Invoke();
         c.StopTimer = null;
@@ -516,54 +616,48 @@ public sealed partial class CallSignalling {
             return;
         }
 
-        try {
-            await peer.SetRemoteDescription(c.Offer);
-            if (!Alive(c))
-                return;
-            c.RemoteSet = true;
-            foreach (var x in c.PendingRemote.ToList()) {
-                try {
-                    await peer.AddIceCandidate(x);
-                } catch (Exception e) {
-                    // A candidate that does not fit is skipped; the others may.
-                    Fail(c, "candidate", e);
-                }
-
+        await QueueDescription(c, async _done => {
+            try {
+                await peer.SetRemoteDescription(offer);
                 if (!Alive(c))
                     return;
-            }
+                SetRemoteUfrags(c, offer.Sdp);
+                c.RemoteSet = true;
+                await DrainPendingRemote(c, peer);
+                if (!Alive(c))
+                    return;
+                var answer = await peer.CreateAnswer();
+                if (!Alive(c))
+                    return;
+                await peer.SetLocalDescription(answer);
+                if (!Alive(c))
+                    return;
+                var extra = StreamMetadata(c);
+                extra["answer"] = Describe(answer);
+                var sent = await Send(c, "m.call.answer", extra);
+                if (!Alive(c)) {
+                    if (sent)
+                        _ = Send(c, "m.call.hangup", new JsonObject {
+                            ["reason"] = "user_hangup"
+                        });
+                    return;
+                }
 
-            c.PendingRemote.Clear();
-            var answer = await peer.CreateAnswer();
-            if (!Alive(c))
-                return;
-            await peer.SetLocalDescription(answer);
-            if (!Alive(c))
-                return;
-            var extra = StreamMetadata(c);
-            extra["answer"] = Describe(answer);
-            var sent = await Send(c, "m.call.answer", extra);
-            if (!sent) {
-                // The other side never learns the call was picked up: it is ended here, with the failure on the screen.
-                if (Alive(c))
+                if (!sent)
                     End(c, EndReason.Failed, true);
-                return;
+            } catch (Exception e) {
+                Fail(c, "the answer", e);
+                if (Alive(c)) {
+                    _ = Send(c, "m.call.hangup", new JsonObject {
+                        ["reason"] = "user_media_failed"
+                    });
+                    End(c, EndReason.Failed, true);
+                }
             }
-        } catch (Exception e) {
-            // An answer that cannot be made or sent is no call: the other side is told and the screen says it failed.
-            Fail(c, "the answer", e);
-            if (Alive(c)) {
-                _ = Send(c, "m.call.hangup", new JsonObject {
-                    ["reason"] = "user_media_failed"
-                });
-                End(c, EndReason.Failed, true);
-            }
+        });
 
-            return;
-        }
-
-        // The candidates found while the answer was being made go now.
-        FlushCandidates(c);
+        if (Alive(c))
+            FlushCandidates(c);
     }
 
     /// <summary>Puts the phone down, or turns a ringing call away.</summary>
@@ -647,6 +741,8 @@ public sealed partial class CallSignalling {
             return;
         // Every step of this call that is still waiting sees this and stops before it starts media or sends a late event.
         c.Alive = false;
+        c.ActiveDescription?.Done.TrySetResult(false);
+        ClearDescriptionQueue(c);
         var issues = c.Info.LastIssue == null
             ? "no failure"
             : $"{c.Info.Issues} failure(s), last: {c.Info.LastIssue.Where}: " +
@@ -766,6 +862,13 @@ public sealed partial class CallSignalling {
             var invitee = Text(e.Content, "invitee");
             if (invitee != null && invitee != me())
                 return;
+            var inviteParty = Text(e.Content, "party_id");
+            if (string.IsNullOrWhiteSpace(inviteParty)) {
+                logger.Warn("CallSignalling Error: invitation without a " +
+                            $"party id {e.EventId}");
+                return;
+            }
+
             var lifetime = Lifetime(e.Content);
             // Found by a sync after the call was over: nobody is rung for it.
             if (TimeSpan.FromMilliseconds(e.AgeMs) >=
@@ -775,7 +878,7 @@ public sealed partial class CallSignalling {
                 call = null;
             if (call != null && call.Info.CallId != callId) {
                 try {
-                    await transport.Send(e.RoomId, "m.call.reject",
+                    await SendContent(null, e.RoomId, "m.call.reject",
                         new JsonObject {
                             ["call_id"] = callId,
                             ["party_id"] = transport.NewId(),
@@ -784,7 +887,6 @@ public sealed partial class CallSignalling {
                         });
                 } catch (Exception ex) {
                     Fail(null, "reject a second call", ex);
-                    // The caller learns by the timeout.
                 }
 
                 return;
@@ -804,7 +906,7 @@ public sealed partial class CallSignalling {
             var next = Make(e.RoomId, e.Sender, VideoLine().IsMatch(offer.Sdp),
                 true, callId);
             next.Offer = offer;
-            next.RemoteParty = Text(e.Content, "party_id");
+            next.RemoteParty = inviteParty;
             call = next;
             var left = lifetime - TimeSpan.FromMilliseconds(e.AgeMs);
             next.StopTimer = transport.Later(() => {
@@ -839,12 +941,15 @@ public sealed partial class CallSignalling {
             case "m.call.candidates":
                 if (mine)
                     return;
-                // Only the session that was picked is in the call: the candidates of another session of the same person (two
-                // devices answered) are not for this connection.
                 var from = Text(e.Content, "party_id");
-                if (c.RemoteParty != null && from != null &&
-                    from != c.RemoteParty)
+                if (string.IsNullOrWhiteSpace(from) ||
+                    (c.Info.Incoming && from != c.RemoteParty) ||
+                    (c.RemoteParty != null && from != c.RemoteParty)) {
+                    logger.Warn("CallSignalling Error: candidates with an " +
+                                $"invalid party id ignored {e.EventId}");
                     return;
+                }
+
                 var list = e.Content["candidates"] as JsonArray;
                 if (list == null) {
                     logger.Warn(
@@ -853,39 +958,44 @@ public sealed partial class CallSignalling {
                     return;
                 }
 
+                var candidates = new List<IceCandidate>();
                 foreach (var node in list) {
                     if (node is not JsonObject o)
                         continue;
                     var text = Text(o, "candidate");
                     if (string.IsNullOrEmpty(text))
                         continue;
-                    var cand = new IceCandidate(
+                    candidates.Add(new IceCandidate(
                         text,
                         Text(o, "sdpMid"),
                         Number(o, "sdpMLineIndex")
-                    );
-                    if (c.RemoteSet && c.Peer != null) {
-                        try {
-                            await c.Peer.AddIceCandidate(cand);
-                        } catch (Exception ex) {
-                            // Skipped: another candidate may connect.
-                            Fail(c, "candidate", ex);
-                        }
+                    ));
+                }
 
-                        if (!Alive(c))
-                            return;
-                    } else
-                        c.PendingRemote.Add(cand);
+                if (c.RemoteSet)
+                    await QueueDescription(c, _ =>
+                        AddRemoteCandidates(c, from, candidates));
+                else {
+                    var available = Math.Max(0, 512 - c.PendingRemote.Count);
+                    c.PendingRemote.AddRange(candidates.Take(available)
+                        .Select(x =>
+                            (from, x)));
+                    if (available < candidates.Count)
+                        logger.Warn(
+                            "CallSignalling Error: too many pending ICE candidates");
                 }
 
                 break;
             case "m.call.select_answer":
-                if (mine)
+                if (mine || !c.Info.Incoming)
                     return;
-                // Two sessions of the other person answered, and the caller took one: this one is not in the call any more, and
-                // its microphone and camera must not stay on behind a call that looks connected.
+                var selector = Text(e.Content, "party_id");
                 var picked = Text(e.Content, "selected_party_id");
-                if (picked != null && picked != c.Party) {
+                if (string.IsNullOrWhiteSpace(selector) ||
+                    selector != c.RemoteParty ||
+                    string.IsNullOrWhiteSpace(picked))
+                    return;
+                if (picked != c.Party) {
                     logger.Info("CallSignalling call not selected: " +
                                 $"{c.Info.CallId}");
                     End(c, EndReason.Cancelled, true);
@@ -893,9 +1003,24 @@ public sealed partial class CallSignalling {
 
                 break;
             case "m.call.hangup" or "m.call.reject":
+                var party = Text(e.Content, "party_id");
+                if (string.IsNullOrWhiteSpace(party)) {
+                    logger.Warn("CallSignalling Error: terminal event " +
+                                $"without a party id {e.EventId}");
+                    return;
+                }
+
                 if (mine) {
-                    if (c.Info.Incoming && c.Info.Phase == CallPhase.Ringing)
+                    if (c.Info.Incoming &&
+                        c.Info.Phase == CallPhase.Ringing &&
+                        party != c.Party)
                         End(c, EndReason.Cancelled, true);
+                    return;
+                }
+
+                if (c.RemoteParty != null && party != c.RemoteParty) {
+                    logger.Warn("CallSignalling Error: terminal event " +
+                                $"from another party ignored {e.EventId}");
                     return;
                 }
 
@@ -916,32 +1041,23 @@ public sealed partial class CallSignalling {
     /// <summary>How long a negotiation of the other side may take before it counts as failed; the call itself goes on.</summary>
     private static readonly TimeSpan NegotiateTimeout = TimeSpan.FromSeconds(8);
 
-    private Task Timeout(TimeSpan delay)
-    {
-        var done = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        transport.Later(() => done.TrySetResult(), delay);
-        return done.Task;
-    }
-
     /// <summary>
-    /// The other side offers again (<c>m.call.negotiate</c> with an offer). Ignoring it would leave the two sides describing different
-    /// media, so it is answered; a negotiation that does not finish is logged and kept in the state, and the call goes on as it was.
+    /// The other side offers again (<c>m.call.negotiate</c> with an offer).
+    /// Events queue behind any description still being applied.
     /// </summary>
-    private async Task Negotiated(Live c, CallEvent e, bool mine)
+    private Task Negotiated(Live c, CallEvent e, bool mine)
     {
         var party = Text(e.Content, "party_id");
-        if (mine || (c.RemoteParty != null && party != c.RemoteParty) ||
+        if (mine || string.IsNullOrWhiteSpace(party) ||
+            party != c.RemoteParty ||
             c.Info.Phase != CallPhase.Connected)
-            return;
-        // A negotiation that was found by a sync long after it was sent describes media that no longer is: applying it would
-        // overwrite the description in force with an old one.
+            return Task.CompletedTask;
         var lifetime = Lifetime(e.Content);
         if (TimeSpan.FromMilliseconds(e.AgeMs) >=
             (lifetime < InviteLifetime ? lifetime : InviteLifetime)) {
             logger.Info($"CallSignalling stale negotiation ignored: " +
                         $"{e.EventId}");
-            return;
+            return Task.CompletedTask;
         }
 
         var description = ReadDescription(e.Content["description"]);
@@ -949,56 +1065,145 @@ public sealed partial class CallSignalling {
             Fail(c, "negotiation",
                 new InvalidOperationException(
                     "the description cannot be read"));
-            return;
+            return Task.CompletedTask;
         }
 
-        // The other side answering an offer of mine; nothing here offers again yet, so there is nothing to set.
         if (description.Type != "offer")
+            return Task.CompletedTask;
+        return QueueDescription(c, done =>
+            ApplyNegotiation(c, party, description, done));
+    }
+
+    private async Task ApplyNegotiation(Live c, string party,
+        SessionDescription description, TaskCompletionSource<bool> done)
+    {
+        if (!Alive(c) || c.Info.Phase != CallPhase.Connected ||
+            c.RemoteParty != party)
             return;
-        if (c.Peer == null) {
+        var peer = c.Peer;
+        if (peer == null) {
             Fail(c, "negotiation",
                 new InvalidOperationException("there is no connection"));
             return;
         }
 
-        // One description at a time: a second offer must not change the peer while the one before it is still being applied (the
-        // native calls cannot be cancelled, and overlapping them loses offers and corrupts the state).
-        if (c.Processing) {
+        var work = Negotiate(c, peer, description, ++c.Negotiation);
+        if (!await Before(work, NegotiateTimeout)) {
+            c.Negotiation++;
             Fail(c, "negotiation",
-                new InvalidOperationException(
-                    "another one is still being applied"));
+                new TimeoutException("no end to it after 8 s"));
+            done.TrySetResult(true);
+            try {
+                await work;
+            } catch (Exception e) {
+                if (Alive(c))
+                    Fail(c, "negotiation", e);
+                else if (Expected(e))
+                    logger.Exception("CallSignalling", e);
+                else
+                    logger.Unexpected("CallSignalling", e);
+            }
+
             return;
         }
 
-        c.Processing = true;
-        // A negotiation that timed out is stale: its late steps must not touch the peer or send an answer that is no longer wanted.
-        // The token is what makes it stale, and what each step of Negotiate checks.
-        var work = Negotiate(c, c.Peer, description, ++c.Negotiation);
         try {
-            if (await Task.WhenAny(work, Timeout(NegotiateTimeout)) != work) {
-                c.Negotiation++;
-                // The native call cannot be cancelled: the gate stays closed until it really ends, so no second description
-                // changes the peer while it is still running; what comes meanwhile is refused with the reason, not silently.
-                _ = work.ContinueWith(t => {
-                        _ = t.Exception;
-                        c.Processing = false;
-                    }, CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-                throw new TimeoutException("no end to it after 8 s");
-            }
-
             await work;
-            c.Processing = false;
-        } catch (Exception ex) {
-            Fail(c, "negotiation", ex);
-            // Cleared here only when the work really ended: a timeout leaves it running, and its continuation clears the gate.
-            if (work.IsCompleted)
-                c.Processing = false;
+        } catch (Exception e) {
+            Fail(c, "negotiation", e);
         }
     }
 
     /// <summary>Whether that negotiation is still the one to finish (the call may have ended or the negotiation timed out).</summary>
+    private static void SetRemoteUfrags(Live c, string sdp)
+    {
+        c.RemoteUfrags.Clear();
+        foreach (var line in sdp.Split('\n')) {
+            const string prefix = "a=ice-ufrag:";
+            var value = line.TrimEnd('\r');
+            if (!value.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            var ufrag = value[prefix.Length..].Trim();
+            if (ufrag.Length > 0)
+                c.RemoteUfrags.Add(ufrag);
+        }
+    }
+
+    private static string? CandidateUfrag(string candidate)
+    {
+        var parts = candidate.Split(' ',
+            StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i + 1 < parts.Length; i++) {
+            if (string.Equals(parts[i], "ufrag",
+                    StringComparison.OrdinalIgnoreCase))
+                return parts[i + 1];
+        }
+
+        return null;
+    }
+
+    private static bool MatchesRemoteGeneration(Live c,
+        IceCandidate candidate)
+    {
+        var ufrag = CandidateUfrag(candidate.Candidate);
+        // Older candidates have no ufrag extension, so their ICE generation
+        // cannot be distinguished from the active remote description.
+        return string.IsNullOrEmpty(ufrag) || c.RemoteUfrags.Count == 0 ||
+               c.RemoteUfrags.Contains(ufrag);
+    }
+
+    private async Task DrainPendingRemote(Live c, IPeer peer)
+    {
+        var party = c.RemoteParty;
+        var pending = c.PendingRemote.ToList();
+        c.PendingRemote.Clear();
+        foreach (var item in pending) {
+            if (party == null || item.Party != party)
+                continue;
+            if (!MatchesRemoteGeneration(c, item.Candidate)) {
+                // This may be a candidate for the next remote ICE restart whose offer arrived after it. Keep it for that description.
+                if (c.PendingRemote.Count < 512)
+                    c.PendingRemote.Add(item);
+                continue;
+            }
+
+            try {
+                await peer.AddIceCandidate(item.Candidate);
+            } catch (Exception e) {
+                Fail(c, "candidate", e);
+            }
+
+            if (!Alive(c))
+                return;
+        }
+    }
+
+    private async Task AddRemoteCandidates(Live c, string party,
+        IReadOnlyList<IceCandidate> candidates)
+    {
+        var peer = c.Peer;
+        if (!Alive(c) || peer == null || !c.RemoteSet ||
+            party != c.RemoteParty)
+            return;
+        foreach (var candidate in candidates) {
+            if (!MatchesRemoteGeneration(c, candidate)) {
+                // It may be for a restart offer not applied yet; keep its party until the next remote SDP arrives.
+                if (c.PendingRemote.Count < 512)
+                    c.PendingRemote.Add((party, candidate));
+                continue;
+            }
+
+            try {
+                await peer.AddIceCandidate(candidate);
+            } catch (Exception e) {
+                Fail(c, "candidate", e);
+            }
+
+            if (!Alive(c))
+                return;
+        }
+    }
+
     private bool IsCurrent(Live c, int token)
     {
         return Alive(c) && c.Negotiation == token;
@@ -1008,6 +1213,11 @@ public sealed partial class CallSignalling {
         SessionDescription description, int token)
     {
         await peer.SetRemoteDescription(description);
+        if (Alive(c))
+            SetRemoteUfrags(c, description.Sdp);
+        if (!IsCurrent(c, token))
+            return;
+        await DrainPendingRemote(c, peer);
         if (!IsCurrent(c, token))
             return;
         var answer = await peer.CreateAnswer();
@@ -1024,66 +1234,62 @@ public sealed partial class CallSignalling {
             FlushCandidates(c);
     }
 
-    private async Task Answered(Live c, CallEvent e, bool mine)
+    private Task Answered(Live c, CallEvent e, bool mine)
     {
+        var party = Text(e.Content, "party_id");
         if (mine) {
-            // My other session picked up the call that rings here too.
-            if (c.Info.Incoming && c.Info.Phase == CallPhase.Ringing
-                                && Text(e.Content, "party_id") != c.Party)
+            if (c.Info.Incoming && c.Info.Phase == CallPhase.Ringing &&
+                !string.IsNullOrWhiteSpace(party) && party != c.Party)
                 End(c, EndReason.Cancelled, true);
+            return Task.CompletedTask;
+        }
+
+        if (string.IsNullOrWhiteSpace(party)) {
+            logger.Warn("CallSignalling Error: answer without a party " +
+                        $"id {e.EventId}");
+            return Task.CompletedTask;
+        }
+
+        if (c.Info.Incoming || c.RemoteParty != null)
+            return Task.CompletedTask;
+        return QueueDescription(c, done =>
+            ApplyAnswer(c, e, party, done));
+    }
+
+    private async Task ApplyAnswer(Live c, CallEvent e, string party,
+        TaskCompletionSource<bool> done)
+    {
+        if (!Alive(c) || c.Info.Incoming || c.RemoteParty != null ||
+            c.Info.Phase != CallPhase.Ringing)
+            return;
+        var answer = ReadDescription(e.Content["answer"]);
+        var peer = c.Peer;
+        if (answer == null || peer == null) {
+            Fail(c, "the other side's answer",
+                new InvalidOperationException("the answer cannot be read"));
+            if (Alive(c))
+                End(c, EndReason.Failed, true);
             return;
         }
 
-        // An answer to a call I did not place, or a second answer: the first one stands.
-        if (c.Info.Incoming || c.RemoteParty != null)
-            return;
-        c.RemoteParty = Text(e.Content, "party_id") ?? "unknown";
+        c.RemoteParty = party;
         c.StopTimer?.Invoke();
         c.StopTimer = null;
         c.Info = c.Info with {
             Phase = CallPhase.Connecting
         };
-        var answer = ReadDescription(e.Content["answer"]);
-        if (answer == null || c.Peer == null) {
-            Fail(c, "the other side's answer",
-                new InvalidOperationException("the answer cannot be read"));
-            End(c, EndReason.Failed, true);
-            return;
-        }
-
-        if (c.Processing) {
-            // One description at a time: the peer must not change while another answer or negotiation is still being applied.
-            Fail(c, "the other side's answer",
-                new InvalidOperationException(
-                    "another one is still being applied"));
-            return;
-        }
-
-        c.Processing = true;
         try {
-            await c.Peer.SetRemoteDescription(answer);
+            await peer.SetRemoteDescription(answer);
             if (!Alive(c))
                 return;
+            SetRemoteUfrags(c, answer.Sdp);
             c.RemoteSet = true;
-            foreach (var x in c.PendingRemote.ToList()) {
-                try {
-                    await c.Peer.AddIceCandidate(x);
-                } catch (Exception ex) {
-                    Fail(c, "candidate", ex);
-                }
-
-                if (!Alive(c))
-                    return;
-            }
-
-            c.PendingRemote.Clear();
+            await DrainPendingRemote(c, peer);
         } catch (Exception ex) {
             Fail(c, "the other side's answer", ex);
             if (Alive(c))
                 End(c, EndReason.Failed, true);
             return;
-        } finally {
-            c.Processing = false;
         }
 
         if (!Alive(c))

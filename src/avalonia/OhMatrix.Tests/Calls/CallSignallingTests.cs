@@ -275,6 +275,8 @@ public class CallSignallingTests {
             "@a:s", "$c", 0,
             new JsonObject {
                 ["call_id"] = caller.Signalling.Current!.CallId,
+                ["party_id"] =
+                    caller.Sent[0].Content["party_id"]!.GetValue<string>(),
                 ["candidates"] = new JsonArray(new JsonObject {
                     ["candidate"] = "candidate:early",
                     ["sdpMid"] = "0",
@@ -321,6 +323,7 @@ public class CallSignallingTests {
             "@c:s", "$i", 0,
             new JsonObject {
                 ["call_id"] = "other",
+                ["party_id"] = "other-party",
                 ["lifetime"] = 60000,
                 ["offer"] = new JsonObject {
                     ["type"] = "offer",
@@ -760,6 +763,8 @@ public class CallSignallingTests {
         await callee.Signalling.Receive(new CallEvent("!r",
             "m.call.select_answer", "@a:s", "$s", 0, new JsonObject {
                 ["call_id"] = callee.Signalling.Current!.CallId,
+                ["party_id"] = caller.Sent[0].Content["party_id"]!
+                    .GetValue<string>(),
                 ["selected_party_id"] = "another-session",
             }));
         var info = callee.Signalling.Current!;
@@ -840,7 +845,7 @@ public class CallSignallingTests {
             await Task.Yield();
         // The room has had the invitation for fifteen seconds and has not taken it.
         clock.Advance(TimeSpan.FromSeconds(15));
-        await placing;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => placing);
         var info = caller.Signalling.Current!;
         Assert.Equal(CallPhase.Ended, info.Phase);
         Assert.Equal(EndReason.Failed, info.EndReason);
@@ -849,12 +854,13 @@ public class CallSignallingTests {
         // The invitation goes out afterwards: it is followed by a hangup, or the other side rings for a call that is over.
         caller.InviteGate.SetResult();
         await Task.Delay(20);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
         Assert.Equal("m.call.hangup", caller.Sent[^1].Type);
     }
 
     [Fact]
     public async Task
-        A_negotiation_that_did_not_finish_keeps_the_peer_until_it_does()
+        A_negotiation_that_times_out_lets_the_next_one_wait_its_turn()
     {
         var (caller, callee, clock) = Pair();
         await caller.Signalling.Place("!r", "@b:s", false);
@@ -869,20 +875,16 @@ public class CallSignallingTests {
         await first;
         Assert.Equal("negotiation",
             caller.Signalling.Current!.LastIssue!.Where);
-        // The native work is still running: a second offer must not change the peer meanwhile, and it is said.
-        var issues = caller.Signalling.Current.Issues;
-        await caller.Signalling.Receive(Negotiate(caller, party));
-        Assert.Equal(issues + 1, caller.Signalling.Current.Issues);
-        Assert.Equal("another one is still being applied",
-            caller.Signalling.Current.LastIssue!.Message);
-        // It ends late: it answers nothing, and the gate is open again.
+        // The native work is still running: the next offer waits, and the peer is not changed meanwhile.
+        var second = caller.Signalling.Receive(Negotiate(caller, party));
+        await Task.Yield();
+        Assert.Single(caller.Peers[0].Calls.Where(x => x == "remote offer"));
+        // When it really ends, the one that waited is applied; the timed-out one answers nothing.
         caller.Peers[0].AnswerGate.SetResult();
+        await second;
         await Task.Delay(20);
-        Assert.DoesNotContain(caller.Sent,
-            s => s.Type == "m.call.negotiate");
-        await caller.Signalling.Receive(Negotiate(caller, party));
-        await Task.Delay(20);
-        Assert.Contains(caller.Sent, s => s.Type == "m.call.negotiate");
+        Assert.Equal(2, caller.Peers[0].Calls.Count(x => x == "remote offer"));
+        Assert.Single(caller.Sent, s => s.Type == "m.call.negotiate");
     }
 
     private static CallEvent Negotiate(Side side, string? party)
