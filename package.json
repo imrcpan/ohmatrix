@@ -27,10 +27,10 @@
     "test:e2e:native": "OHMATRIX_NATIVE_LIST=1 pnpm --filter @ohmatrix/e2e e2e -g \"chat scrolling|scrolling up|a reply's quote|opening a chat shows|replies:|search: |unread:|reactions|edit and delete|pin:|forward:\""
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "^3.2.0",
     "@eslint/js": "^10.0.1",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",
