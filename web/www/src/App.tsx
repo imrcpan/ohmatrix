@@ -198,7 +198,7 @@ function TopBar({
   return (
     <View style={[styles.nav, sticky, { backgroundColor: c.bg, borderBottomColor: c.line }]}>
       <View style={[styles.navInner, { paddingLeft: 20, paddingRight: wide ? 20 : 14, gap: wide ? 24 : 10 }]}>
-        <Link href="#top" style={styles.brand}>
+        <Link href="/" style={styles.brand}>
           <Image source={{ uri: logo }} style={styles.brandMark} accessibilityLabel="OhMatrix" />
           <Text numberOfLines={1} style={[styles.brandName, { color: c.text }]}>
             <Words text="OhMatrix" lang={language} />
