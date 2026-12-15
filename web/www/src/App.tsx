@@ -4,6 +4,7 @@ import { Glyph } from "./Glyph.js";
 import { Link } from "./Link.js";
 import { detectLanguage, LANGUAGES, TEXT, type LangId, type SiteText } from "./i18n.js";
 import { themes, type Colors } from "./theme.js";
+import { Words } from "./Words.js";
 import logo from "./logo.svg";
 
 const WIDE = 900;
@@ -52,13 +53,20 @@ function startTheme(): Mode | null {
   return saved === "light" || saved === "dark" ? saved : null;
 }
 
-const PLATFORMS: readonly { name: string; status: "inTesting" | "planned" }[] = [
-  { name: "Android", status: "inTesting" },
-  { name: "Web", status: "inTesting" },
-  { name: "Linux", status: "planned" },
-  { name: "Windows", status: "planned" },
-  { name: "macOS", status: "planned" },
+const PLATFORMS: readonly { name: string; status: "available" | "planned" }[] = [
+  { name: "Android", status: "available" },
+  { name: "Web", status: "available" },
+  { name: "Linux", status: "available" },
+  { name: "macOS", status: "available" },
+  { name: "Windows", status: "available" },
+  { name: "iOS", status: "planned" },
+  { name: "HarmonyOS", status: "planned" },
 ];
+
+// The platform cards have a fixed size; the group is centred in the section as one block, and the cards in it are laid out from
+// the left. Its width is the one of its widest row, which is as many cards as the section has room for.
+const PLATFORM_CARD_WIDTH = 180;
+const PLATFORM_GAP = 16;
 
 export function App() {
   const system = useColorScheme();
@@ -69,6 +77,11 @@ export function App() {
   const t: SiteText = TEXT[lang];
   const { width } = useWindowDimensions();
   const wide = width >= WIDE;
+  // The section is at most 1040 wide, with 24 on each side; the row of cards takes as many as fit, and the group takes the
+  // width of that row.
+  const section = Math.min(width, 1040) - 48;
+  const columns = Math.max(1, Math.floor((section + PLATFORM_GAP) / (PLATFORM_CARD_WIDTH + PLATFORM_GAP)));
+  const platformWidth = columns * PLATFORM_CARD_WIDTH + (columns - 1) * PLATFORM_GAP;
 
   // The language of the page is the one chosen, for a screen reader and for the browser.
   useEffect(() => {
@@ -90,58 +103,72 @@ export function App() {
     <View style={[styles.page, { backgroundColor: c.bg }]}>
       <TopBar t={t} c={c} mode={mode} language={lang} wide={wide} onLanguage={chooseLanguage} onTheme={toggleTheme} />
 
-      <View nativeID="top" style={[styles.hero, { paddingTop: wide ? 104 : 64 }]}>
+      <View nativeID="top" style={[styles.hero, { paddingTop: 64 }]}>
         <Image source={{ uri: logo }} style={styles.logo} accessibilityLabel="OhMatrix" />
-        <Text role="heading" aria-level={1} style={[styles.title, { color: c.text, fontSize: wide ? 56 : 40 }]}>
-          {t.hero.title}
+        <Text role="heading" aria-level={1} style={[styles.title, { color: c.text, fontSize: 40 }]}>
+          <Words text={t.hero.title} lang={lang} />
         </Text>
-        <Text style={[styles.intro, { color: c.muted, fontSize: wide ? 19 : 17 }]}>{t.hero.intro}</Text>
+        <Text style={[styles.intro, { color: c.muted, fontSize: 17 }]}>
+          <Words text={t.hero.intro} lang={lang} />
+        </Text>
         <View style={styles.heroActions}>
           <Link href={RELEASES} external style={[styles.primary, { backgroundColor: c.accent }]}>
-            {t.hero.get}
+            <Words text={t.hero.get} lang={lang} />
           </Link>
           <Link href={GITHUB} external style={[styles.secondary, { borderColor: c.line, color: c.text }]}>
-            {t.hero.github}
+            <Words text={t.hero.github} lang={lang} />
           </Link>
           <Link href={WEB_APP} external style={[styles.secondary, { borderColor: c.line, color: c.text }]}>
-            {t.hero.web}
+            <Words text={t.hero.web} lang={lang} />
           </Link>
         </View>
       </View>
 
-      <Section c={c} id="features" title={t.features.title}>
+      <View nativeID="platforms" style={styles.section}>
+        <View style={[styles.block, { width: platformWidth }]}>
+          <Text role="heading" aria-level={2} style={[styles.sectionTitle, { color: c.text, textAlign: "center" }]}>
+            <Words text={t.platforms.title} lang={lang} />
+          </Text>
+          <View style={styles.platforms}>
+            {PLATFORMS.map((p) => (
+              <View key={p.name} style={[styles.platform, { borderColor: c.line }]}>
+                <Text style={[styles.platformName, { color: c.text }]}>
+                  <Words text={p.name} lang={lang} />
+                </Text>
+                <Text style={{ color: p.status === "planned" ? c.muted : c.accent, fontSize: 14 }}>
+                  <Words text={t.platforms[p.status]} lang={lang} />
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      </View>
+
+      <View nativeID="features" style={styles.section}>
+        <Text role="heading" aria-level={2} style={[styles.sectionTitle, { color: c.text }]}>
+          <Words text={t.features.title} lang={lang} />
+        </Text>
         <View style={styles.grid}>
           {t.features.items.map((f) => (
-            <View key={f.title} style={[styles.card, { backgroundColor: c.surface, width: wide ? "31.5%" : "100%" }]}>
+            <View key={f.title} style={[styles.card, { backgroundColor: c.surface }, wide ? styles.cardWide : styles.cardNarrow]}>
               <Text role="heading" aria-level={3} style={[styles.cardTitle, { color: c.text }]}>
-                {f.title}
+                <Words text={f.title} lang={lang} />
               </Text>
-              <Text style={[styles.cardBody, { color: c.muted }]}>{f.body}</Text>
-            </View>
-          ))}
-        </View>
-      </Section>
-
-      <Section c={c} id="platforms" title={t.platforms.title}>
-        <View style={styles.platforms}>
-          {PLATFORMS.map((p) => (
-            <View key={p.name} style={[styles.platform, { borderColor: c.line }]}>
-              <Text style={[styles.platformName, { color: c.text }]}>{p.name}</Text>
-              <Text style={{ color: p.status === "planned" ? c.muted : c.accent, fontSize: 14 }}>
-                {p.status === "planned" ? t.platforms.planned : t.platforms.inTesting}
+              <Text style={[styles.cardBody, { color: c.muted }]}>
+                <Words text={f.body} lang={lang} />
               </Text>
             </View>
           ))}
         </View>
-      </Section>
+      </View>
 
       <View style={[styles.footer, { borderTopColor: c.line }]}>
         <Text style={{ color: c.muted, fontSize: 14 }}>
           <Link href={GITHUB} external style={{ color: c.accent }}>
-            {t.footer.source}
+            <Words text={t.footer.source} lang={lang} />
           </Link>
           {" · "}
-          {t.footer.license}
+          <Words text={t.footer.license} lang={lang} />
         </Text>
       </View>
     </View>
@@ -170,21 +197,21 @@ function TopBar({
 
   return (
     <View style={[styles.nav, sticky, { backgroundColor: c.bg, borderBottomColor: c.line }]}>
-      <View style={[styles.navInner, { paddingHorizontal: wide ? 20 : 14, gap: wide ? 24 : 10 }]}>
+      <View style={[styles.navInner, { paddingLeft: 20, paddingRight: wide ? 20 : 14, gap: wide ? 24 : 10 }]}>
         <Link href="#top" style={styles.brand}>
           <Image source={{ uri: logo }} style={styles.brandMark} accessibilityLabel="OhMatrix" />
           <Text numberOfLines={1} style={[styles.brandName, { color: c.text }]}>
-            OhMatrix
+            <Words text="OhMatrix" lang={language} />
           </Text>
         </Link>
 
         {wide && (
           <View style={styles.navLinks}>
-            <Link href="#features" style={[styles.navLink, { color: c.muted }]}>
-              {t.nav.features}
-            </Link>
             <Link href="#platforms" style={[styles.navLink, { color: c.muted }]}>
-              {t.nav.platforms}
+              <Words text={t.nav.platforms} lang={language} />
+            </Link>
+            <Link href="#features" style={[styles.navLink, { color: c.muted }]}>
+              <Words text={t.nav.features} lang={language} />
             </Link>
           </View>
         )}
@@ -198,7 +225,11 @@ function TopBar({
               style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed || menu ? c.surface : "transparent" }]}
             >
               <Glyph name="globe" color={c.muted} size={22} />
-              {wide && <Text style={[styles.iconButtonText, { color: c.muted }]}>{current.label}</Text>}
+              {wide && (
+                <Text style={[styles.iconButtonText, { color: c.muted }]}>
+                  <Words text={current.label} lang={language} />
+                </Text>
+              )}
             </Pressable>
 
             {menu && (
@@ -216,7 +247,9 @@ function TopBar({
                         accessibilityRole="button"
                         style={({ pressed }) => [styles.menuRow, { backgroundColor: pressed ? c.surface : "transparent" }]}
                       >
-                        <Text style={[styles.menuText, { color: l.id === language ? c.accent : c.text }]}>{l.label}</Text>
+                        <Text style={[styles.menuText, { color: l.id === language ? c.accent : c.text }]}>
+                          <Words text={l.label} lang={language} />
+                        </Text>
                         {l.id === language && <Glyph name="check" color={c.accent} size={16} />}
                       </Pressable>
                     ))}
@@ -246,22 +279,11 @@ function TopBar({
 
           {wide && (
             <Link href={RELEASES} external style={[styles.getButton, { backgroundColor: c.accent }]}>
-              {t.nav.get}
+              <Words text={t.nav.get} lang={language} />
             </Link>
           )}
         </View>
       </View>
-    </View>
-  );
-}
-
-function Section({ c, id, title, children }: { c: Colors; id: string; title: string; children: React.ReactNode }) {
-  return (
-    <View nativeID={id} style={styles.section}>
-      <Text role="heading" aria-level={2} style={[styles.sectionTitle, { color: c.text }]}>
-        {title}
-      </Text>
-      {children}
     </View>
   );
 }
@@ -358,13 +380,28 @@ const styles = StyleSheet.create({
   },
 
   section: { width: "100%", maxWidth: 1040, paddingHorizontal: 24, paddingBottom: 64, gap: 24 },
+  // The title and the cards of a section whose cards are narrower than the section: the two are centred as one block, and the
+  // title is laid out from the left with the cards.
+  block: { alignSelf: "center", gap: 24 },
   sectionTitle: { fontSize: 28, fontWeight: "700", letterSpacing: -0.5 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 16 },
+  // A third of the row with room to spare, so that three cards always fit on one line: a width that only just fits rounds
+  // differently from one width to the next and drops a card to the next line. The cards grow into the room that is left.
+  cardWide: { flexGrow: 1, flexShrink: 0, flexBasis: "30%" },
+  cardNarrow: { width: "100%" },
   card: { borderRadius: 16, padding: 24, gap: 8 },
   cardTitle: { fontSize: 18, fontWeight: "600" },
   cardBody: { fontSize: 16, lineHeight: 24 },
-  platforms: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  platform: { borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 20, gap: 2, minWidth: 130 },
+  platforms: { alignSelf: "center", flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-start", gap: PLATFORM_GAP },
+  platform: {
+    width: PLATFORM_CARD_WIDTH,
+    borderWidth: 1,
+    borderRadius: 12,
+    height: 68,
+    paddingHorizontal: 20,
+    gap: 2,
+    justifyContent: "center",
+  },
   platformName: { fontSize: 16, fontWeight: "600" },
   footer: {
     width: "100%",

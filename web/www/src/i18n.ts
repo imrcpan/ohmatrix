@@ -28,7 +28,7 @@ export interface SiteText {
   };
   platforms: {
     title: string;
-    inTesting: string;
+    available: string;
     planned: string;
   };
   footer: {
@@ -121,8 +121,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Platforms",
-      inTesting: "In testing",
+      title: "Multiplatform Support",
+      available: "Available",
       planned: "Planned",
     },
     footer: {
@@ -177,8 +177,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "平台",
-      inTesting: "测试中",
+      title: "多平台支持",
+      available: "可用",
       planned: "计划中",
     },
     footer: {
@@ -233,8 +233,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "平台",
-      inTesting: "測試中",
+      title: "多平台支援",
+      available: "可用",
       planned: "計畫中",
     },
     footer: {
@@ -289,8 +289,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Plataformas",
-      inTesting: "En pruebas",
+      title: "Compatibilidad multiplataforma",
+      available: "Disponible",
       planned: "Previsto",
     },
     footer: {
@@ -345,8 +345,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Plateformes",
-      inTesting: "En test",
+      title: "Prise en charge multiplateforme",
+      available: "Disponible",
       planned: "Prévu",
     },
     footer: {
@@ -401,8 +401,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Plattformen",
-      inTesting: "In Erprobung",
+      title: "Multiplattformunterstützung",
+      available: "Verfügbar",
       planned: "Geplant",
     },
     footer: {
@@ -457,8 +457,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Plataformas",
-      inTesting: "Em testes",
+      title: "Suporte multiplataforma",
+      available: "Disponível",
       planned: "Planejado",
     },
     footer: {
@@ -513,8 +513,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Piattaforme",
-      inTesting: "In prova",
+      title: "Supporto multipiattaforma",
+      available: "Disponibile",
       planned: "In programma",
     },
     footer: {
@@ -569,8 +569,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Платформы",
-      inTesting: "В тестировании",
+      title: "Поддержка нескольких платформ",
+      available: "Доступно",
       planned: "Запланировано",
     },
     footer: {
@@ -625,8 +625,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "プラットフォーム",
-      inTesting: "テスト中",
+      title: "マルチプラットフォーム対応",
+      available: "利用可能",
       planned: "予定",
     },
     footer: {
@@ -681,8 +681,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "플랫폼",
-      inTesting: "테스트 중",
+      title: "멀티 플랫폼 지원",
+      available: "사용 가능",
       planned: "예정",
     },
     footer: {
@@ -737,8 +737,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "प्लेटफ़ॉर्म",
-      inTesting: "परीक्षण में",
+      title: "मल्टी प्लेटफ़ॉर्म समर्थन",
+      available: "उपलब्ध",
       planned: "नियोजित",
     },
     footer: {
@@ -793,8 +793,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "প্ল্যাটফর্ম",
-      inTesting: "পরীক্ষামূলক",
+      title: "মাল্টি প্ল্যাটফর্ম সমর্থন",
+      available: "উপলব্ধ",
       planned: "পরিকল্পিত",
     },
     footer: {
@@ -849,8 +849,8 @@ export const TEXT: Record<LangId, SiteText> = {
       ],
     },
     platforms: {
-      title: "Platform",
-      inTesting: "Dalam pengujian",
+      title: "Dukungan multiplatform",
+      available: "Tersedia",
       planned: "Direncanakan",
     },
     footer: {
