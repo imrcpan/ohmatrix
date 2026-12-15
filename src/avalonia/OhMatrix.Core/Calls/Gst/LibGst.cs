@@ -233,10 +233,10 @@ internal static unsafe partial class LibGst {
     }
 
     public static ulong Connect(IntPtr instance, string signal, IntPtr handler,
-        IntPtr data)
+        IntPtr data, IntPtr destroy)
     {
         return g_signal_connect_data(instance, Utf8(signal), handler, data,
-            IntPtr.Zero, 0);
+            destroy, 0);
     }
 
     // GObject / GLib
@@ -443,6 +443,9 @@ internal static unsafe partial class LibGst {
 
     [LibraryImport("gst")]
     public static partial void gst_promise_interrupt(IntPtr promise);
+
+    [LibraryImport("gst")]
+    public static partial IntPtr gst_mini_object_ref(IntPtr obj);
 
     [LibraryImport("gst")]
     public static partial nuint gst_promise_get_type();

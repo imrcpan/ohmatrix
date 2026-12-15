@@ -28,7 +28,6 @@ public sealed class GstPeer : IPeer, IDisposable {
     private readonly SynchronizationContext? context =
         SynchronizationContext.Current;
 
-    private GCHandle self;
     private IntPtr pipeline;
     private IntPtr webrtc;
     private IntPtr remoteVideo;
@@ -119,23 +118,18 @@ public sealed class GstPeer : IPeer, IDisposable {
                 LibGst.gst_bin_get_by_name(pipeline, LibGst.Utf8("lv"));
         }
 
-        self = GCHandle.Alloc(this);
-        var data = GCHandle.ToIntPtr(self);
-        LibGst.Connect(webrtc, "on-ice-candidate",
+        ConnectSignal(webrtc, "on-ice-candidate",
             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr, IntPtr,
-                void>)&OnIceCandidate,
-            data);
-        LibGst.Connect(webrtc, "pad-added",
+                void>)&OnIceCandidate);
+        ConnectSignal(webrtc, "pad-added",
             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)
-            &OnPadAdded, data);
-        LibGst.Connect(webrtc, "notify::connection-state",
+            &OnPadAdded);
+        ConnectSignal(webrtc, "notify::connection-state",
             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)
-            &OnConnectionState,
-            data);
-        LibGst.Connect(webrtc, "notify::ice-gathering-state",
+            &OnConnectionState);
+        ConnectSignal(webrtc, "notify::ice-gathering-state",
             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)
-            &OnGatheringState,
-            data);
+            &OnGatheringState);
         AddServers();
         // A device chosen by the person is put in front of the queue that the launch text left open for it.
         if (microphone != null)
@@ -146,9 +140,17 @@ public sealed class GstPeer : IPeer, IDisposable {
             // "failure": the pipeline cannot run at all (a device that is gone, an element that cannot start). Said now, since a
             // call that goes on would have neither sound nor picture.
             const string why = "the media pipeline could not start";
-            logger.Exception("GstPeer", new InvalidOperationException(why));
-            Problem?.Invoke(why);
-            return;
+            var failure = new InvalidOperationException(why);
+            logger.Exception("GstPeer", failure);
+            try {
+                Problem?.Invoke(why);
+            } catch (Exception e) {
+                logger.Unexpected("GstPeer", e);
+            } finally {
+                Dispose();
+            }
+
+            throw failure;
         }
 
         // What the pipeline says after it starts (a decoder that fails, a device that goes away) is read here: without it a call
@@ -157,6 +159,28 @@ public sealed class GstPeer : IPeer, IDisposable {
         if (bus != IntPtr.Zero)
             // Its own reference: the watch may still be waiting on the bus when the peer is closed and lets its own go.
             _ = Task.Run(() => Watch(LibGst.g_object_ref(bus)));
+    }
+
+    private unsafe void ConnectSignal(IntPtr instance, string signal,
+        IntPtr handler)
+    {
+        var handle = GCHandle.Alloc(this);
+        try {
+            var id = LibGst.Connect(instance, signal, handler,
+                GCHandle.ToIntPtr(handle),
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)
+                &OnSignalDestroy);
+            if (id == 0) {
+                // GLib returns zero before creating a closure for an invalid signal.
+                handle.Free();
+                throw new InvalidOperationException(
+                    $"the GStreamer signal {signal} could not be connected");
+            }
+        } catch {
+            if (handle.IsAllocated)
+                handle.Free();
+            throw;
+        }
     }
 
     /// <summary>Reads the errors of the pipeline's bus until the peer is closed; each one is logged and shown on the call.</summary>
@@ -290,19 +314,10 @@ public sealed class GstPeer : IPeer, IDisposable {
         TaskCompletionSource<SessionDescription?> done) {
         public string Key => key;
         public TaskCompletionSource<SessionDescription?> Done => done;
-        public IntPtr Promise;
-        public GCHandle Handle;
         public readonly CancellationTokenSource Timer = new();
 
-        /// <summary>
-        /// Who settles the promise: 0 nobody yet, 1 the change function that GStreamer called, 2 the timeout that interrupted it.
-        /// The decision and what follows from it are made while <see cref="Gate"/> is held, and only the side that owns it frees the
-        /// promise and the handle, so neither frees what the other is still using.
-        /// </summary>
+        /// <summary>0 pending, 1 callback owns settlement, 2 timeout owns settlement.</summary>
         public int Owner;
-
-        /// <summary>Held while the promise is settled: a normal completion and a timeout cannot both act on it.</summary>
-        public readonly Lock Gate = new();
     }
 
     /// <summary>
@@ -318,69 +333,88 @@ public sealed class GstPeer : IPeer, IDisposable {
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var state = new PromiseState(key, done);
-        state.Handle = GCHandle.Alloc(state);
-        var promise = LibGst.gst_promise_new_with_change_func(
-            (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)
-            &OnPromise,
-            GCHandle.ToIntPtr(state.Handle),
-            IntPtr.Zero
-        );
-        state.Promise = promise;
+        var handle = GCHandle.Alloc(state);
+        IntPtr promise;
+        try {
+            promise = LibGst.gst_promise_new_with_change_func(
+                (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)
+                &OnPromise,
+                GCHandle.ToIntPtr(handle),
+                IntPtr.Zero
+            );
+        } catch {
+            handle.Free();
+            throw;
+        }
+
         if (promise == IntPtr.Zero) {
-            // No promise means no change function will ever come for this handle: it is freed here.
-            state.Timer.Cancel();
-            state.Handle.Free();
+            // Creation failed, so GStreamer cannot call back to release this handle.
+            handle.Free();
             throw new InvalidOperationException(
                 "the element gave no promise");
         }
 
-        _ = Expire(state);
+        var timeoutPromise = LibGst.gst_mini_object_ref(promise);
+        _ = Expire(state, timeoutPromise);
         emit(promise);
         return done.Task;
     }
 
     /// <summary>
-    /// The time is out: the promise is interrupted, which runs its change function, where the promise and the handle are freed and the
-    /// waiting call is told; the element is not waited at any longer and nothing of it is leaked.
+    /// The timeout owns a separate promise reference. Interrupt invokes the change callback, which alone releases the callback handle
+    /// and the original reference; this method only settles the caller and releases its own reference.
     /// </summary>
-    private async Task Expire(PromiseState state)
+    private async Task Expire(PromiseState state, IntPtr promise)
     {
         try {
-            await Task.Delay(AskTimeout, state.Timer.Token);
-        } catch (OperationCanceledException) {
-            return;
-        }
+            Exception? waitFailure = null;
+            try {
+                await Task.Delay(AskTimeout, state.Timer.Token);
+            } catch (OperationCanceledException) {
+                return;
+            } catch (Exception e) {
+                waitFailure = e;
+                LogCallbackFailure(e);
+            }
 
-        if (state.Done.Task.IsCompleted)
-            return;
-        // The change function and the timeout decide here who owns the promise, and only the owner frees it. Holding the lock over
-        // the interrupt means a completion that is running at this moment has finished before the promise is freed, and the change
-        // function the interrupt itself runs sees that the timeout owns it and touches nothing of it.
-        lock (state.Gate) {
-            state.Timer.Cancel();
             if (Interlocked.CompareExchange(ref state.Owner, 2, 0) != 0)
                 return;
-            LibGst.gst_promise_interrupt(state.Promise);
-            LibGst.gst_mini_object_unref(state.Promise);
-            state.Promise = IntPtr.Zero;
-            state.Handle.Free();
-        }
 
-        state.Done.TrySetException(new TimeoutException(
-            $"the peer gave no answer after {AskTimeout.TotalSeconds:0} s"));
+            try {
+                LibGst.gst_promise_interrupt(promise);
+            } catch (Exception e) {
+                LogCallbackFailure(e);
+                state.Done.TrySetException(waitFailure ?? e);
+                return;
+            }
+
+            state.Done.TrySetException(waitFailure ?? new TimeoutException(
+                $"the peer gave no answer after {AskTimeout.TotalSeconds:0} s"));
+        } finally {
+            try {
+                LibGst.gst_mini_object_unref(promise);
+            } catch (Exception e) {
+                LogCallbackFailure(e);
+            }
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private unsafe static void OnPromise(IntPtr promise, IntPtr data)
     {
-        var handle = GCHandle.FromIntPtr(data);
-        var state = (PromiseState)handle.Target!;
-        lock (state.Gate) {
-            state.Timer.Cancel();
-            // The timeout may have claimed this promise in between: what comes here then is its interrupt, and the timeout has freed
-            // the promise and the handle already, so nothing of it is used here.
+        var handle = default(GCHandle);
+        try {
+            handle = GCHandle.FromIntPtr(data);
+            var state = (PromiseState)handle.Target!;
             if (Interlocked.CompareExchange(ref state.Owner, 1, 0) != 0)
                 return;
+
+            try {
+                state.Timer.Cancel();
+            } catch (Exception e) {
+                LogCallbackFailure(e);
+            }
+
             try {
                 SessionDescription? result = null;
                 var reply = LibGst.gst_promise_get_reply(promise);
@@ -410,10 +444,21 @@ public sealed class GstPeer : IPeer, IDisposable {
                             "the peer gave no description"));
             } catch (Exception e) {
                 state.Done.TrySetException(e);
-            } finally {
+            }
+        } catch (Exception e) {
+            LogCallbackFailure(e);
+        } finally {
+            try {
                 LibGst.gst_mini_object_unref(promise);
-                state.Promise = IntPtr.Zero;
-                handle.Free();
+            } catch (Exception e) {
+                LogCallbackFailure(e);
+            }
+
+            try {
+                if (handle.IsAllocated)
+                    handle.Free();
+            } catch (Exception e) {
+                LogCallbackFailure(e);
             }
         }
     }
@@ -485,55 +530,86 @@ public sealed class GstPeer : IPeer, IDisposable {
         return Task.CompletedTask;
     }
 
+    private static void LogCallbackFailure(Exception e)
+    {
+        try {
+            logger.Unexpected("GstPeer", e);
+        } catch {
+            // Logging must not let an exception cross the native callback boundary.
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnSignalDestroy(IntPtr data, IntPtr closure)
+    {
+        try {
+            GCHandle.FromIntPtr(data).Free();
+        } catch (Exception e) {
+            LogCallbackFailure(e);
+        }
+    }
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private unsafe static void OnIceCandidate(IntPtr element, uint mline,
         IntPtr candidate,
         IntPtr data)
     {
-        var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
-        var text = LibGst.Text(candidate);
-        if (text != null)
-            peer.Raise(() =>
-                peer.Candidate?.Invoke(new IceCandidate(text, mline.ToString(),
-                    (int)mline)));
+        try {
+            var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
+            var text = LibGst.Text(candidate);
+            if (text != null)
+                peer.Raise(() =>
+                    peer.Candidate?.Invoke(new IceCandidate(text,
+                        mline.ToString(), (int)mline)));
+        } catch (Exception e) {
+            LogCallbackFailure(e);
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private unsafe static void OnGatheringState(IntPtr element, IntPtr spec,
         IntPtr data)
     {
-        var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
-        // 2 is "complete": every candidate has been found.
-        if (LibGst.GetInt(element, "ice-gathering-state") == 2)
-            peer.Raise(() => peer.Candidate?.Invoke(null));
+        try {
+            var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
+            // 2 is "complete": every candidate has been found.
+            if (LibGst.GetInt(element, "ice-gathering-state") == 2)
+                peer.Raise(() => peer.Candidate?.Invoke(null));
+        } catch (Exception e) {
+            LogCallbackFailure(e);
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private unsafe static void OnConnectionState(IntPtr element, IntPtr spec,
         IntPtr data)
     {
-        var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
-        var state = LibGst.GetInt(element, "connection-state") switch {
-            2 => (PeerState?)PeerState.Connected,
-            3 => PeerState.Disconnected,
-            4 => PeerState.Failed,
-            _ => null,
-        };
-        var s = state;
-        if (s != null)
-            peer.Raise(() => peer.Connection?.Invoke(s.Value));
+        try {
+            var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
+            var state = LibGst.GetInt(element, "connection-state") switch {
+                2 => (PeerState?)PeerState.Connected,
+                3 => PeerState.Disconnected,
+                4 => PeerState.Failed,
+                _ => null,
+            };
+            var s = state;
+            if (s != null)
+                peer.Raise(() => peer.Connection?.Invoke(s.Value));
+        } catch (Exception e) {
+            LogCallbackFailure(e);
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private unsafe static void OnPadAdded(IntPtr element, IntPtr pad,
         IntPtr data)
     {
-        var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
         try {
+            var peer = (GstPeer)GCHandle.FromIntPtr(data).Target!;
             peer.Receive(pad);
         } catch (Exception e) {
             // A stream that cannot be shown leaves the call as it is; what it was is in the log.
-            logger.Unexpected("GstPeer", e);
+            LogCallbackFailure(e);
         }
     }
 
@@ -671,7 +747,5 @@ public sealed class GstPeer : IPeer, IDisposable {
                 LibGst.g_object_unref(element);
         LibGst.g_object_unref(pipeline);
         pipeline = IntPtr.Zero;
-        if (self.IsAllocated)
-            self.Free();
     }
 }
