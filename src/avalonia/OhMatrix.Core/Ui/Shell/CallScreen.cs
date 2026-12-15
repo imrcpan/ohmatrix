@@ -47,6 +47,30 @@ public sealed class CallScreen : Grid {
         HorizontalAlignment = HorizontalAlignment.Center,
     };
 
+    private static readonly Color Warning = Color.Parse("#E8A33D");
+
+    /// <summary>The homeserver gave no relay server, and that is what the call needs.</summary>
+    private readonly TextBlock relayNote = new() {
+        FontSize = 12,
+        Foreground = new SolidColorBrush(Warning),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        TextAlignment = TextAlignment.Center,
+        TextWrapping = TextWrapping.Wrap,
+        MaxWidth = 360,
+        IsVisible = false,
+    };
+
+    /// <summary>The last failure of the call, with how many there have been, so what went wrong is on the screen too.</summary>
+    private readonly TextBlock issueNote = new() {
+        FontSize = 12,
+        Foreground = new SolidColorBrush(Warning),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        TextAlignment = TextAlignment.Center,
+        TextWrapping = TextWrapping.Wrap,
+        MaxWidth = 360,
+        IsVisible = false,
+    };
+
     private readonly StackPanel buttons = new() {
         Orientation = Orientation.Horizontal,
         HorizontalAlignment = HorizontalAlignment.Center,
@@ -142,6 +166,8 @@ public sealed class CallScreen : Grid {
         middle.Children.Add(avatarHolder);
         middle.Children.Add(name);
         middle.Children.Add(status);
+        middle.Children.Add(relayNote);
+        middle.Children.Add(issueNote);
         full.Children.Add(remote);
         full.Children.Add(middle);
         full.Children.Add(buttons);
@@ -441,6 +467,22 @@ public sealed class CallScreen : Grid {
         var who = room?.Name ?? call.Peer;
         name.Text = who;
         status.Text = StatusOf(call);
+        // What went wrong is on the screen while the call is on: no relay server is a call that may not connect, and the last failure
+        // says what was being done when something failed, and how many times (the same failure repeating counts every time).
+        var relay = call.Phase != CallPhase.Ended &&
+                    call.Turn is TurnState.None or TurnState.Failed;
+        relayNote.IsVisible = relay;
+        if (relay)
+            relayNote.Text = controller.T(call.Turn == TurnState.Failed
+                ? "call.relay.failed"
+                : "call.relay.none");
+        // The last failure stays after the call has ended: that is when it is looked at.
+        var issue = call.LastIssue;
+        issueNote.IsVisible = issue != null;
+        if (issue != null)
+            issueNote.Text = controller.T("call.issue",
+                ("where", issue.Where), ("message", issue.Message),
+                ("n", call.Issues));
         // Only a call that was minimized stays so; another call opens large.
         if (minimized && minimizedCall != call.CallId)
             minimized = false;

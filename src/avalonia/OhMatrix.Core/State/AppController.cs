@@ -112,6 +112,10 @@ public sealed class AppController(
 
     public async Task Logout()
     {
+        // Whatever is left of a call is let go here without a word to the room: the screen is about to go, and no device may keep
+        // capturing behind it.
+        if (CallsSupported)
+            Signalling().Abandon();
         try {
             CloseChat();
             if (rooms != null)
@@ -572,7 +576,8 @@ public sealed class AppController(
         try {
             await Signalling().Receive(e);
         } catch (Exception ex) {
-            logger.Error("call event: " + ex.Message);
+            // Nothing of a call event may reach the engine's thread or a sync: it is said here, with its stack.
+            logger.Unexpected("CallSignalling", ex);
         }
     }
 
