@@ -156,7 +156,8 @@ describe("the phone's WebRTC for calls", () => {
     release();
     await expect(starting).rejects.toThrow("the call was stopped while the devices were starting");
     expect(h.streams).toHaveLength(1);
-    expect(h.streams[0]!.getTracks().every((t) => t.stopped)).toBe(true);
+    const stoppedTracks = h.streams[0]!.getTracks() as (RtcTrack & { stopped: boolean })[];
+    expect(stoppedTracks.every((track) => track.stopped)).toBe(true);
     expect(h.peers[0]!.added).toEqual([]);
     expect(p.streams()).toEqual({});
   });
