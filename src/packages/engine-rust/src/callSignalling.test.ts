@@ -290,11 +290,11 @@ describe("placing a call", () => {
   it("is turned down: a reject while ringing ends it as rejected; a busy reject as busy", async () => {
     const a = setup();
     await a.s.place("!r:s", "@you:s", false);
-    await a.s.receive(ev("m.call.reject", { call_id: a.sent[0]!.content["call_id"] }));
+    await a.s.receive(ev("m.call.reject", { call_id: a.sent[0]!.content["call_id"], party_id: "theirs" }));
     expect(a.last()).toMatchObject({ phase: "ended", endReason: "rejected" });
     const b = setup();
     await b.s.place("!r:s", "@you:s", false);
-    await b.s.receive(ev("m.call.reject", { call_id: b.sent[0]!.content["call_id"], reason: "user_busy" }));
+    await b.s.receive(ev("m.call.reject", { call_id: b.sent[0]!.content["call_id"], party_id: "theirs", reason: "user_busy" }));
     expect(b.last()).toMatchObject({ endReason: "busy" });
   });
 });
@@ -341,7 +341,7 @@ describe("a call that comes in", () => {
     expect(log.indexOf("ice:early")).toBeLessThan(log.indexOf("createAnswer"));
     expect(h.sent.find((x) => x.type === "m.call.answer")!.content).toMatchObject({ call_id: "call1", answer: { type: "answer" } });
     // Candidates after the offer is set go straight in.
-    await h.s.receive(ev("m.call.candidates", { call_id: "call1", candidates: [{ candidate: "late", sdpMid: "0", sdpMLineIndex: 0 }] }));
+    await h.s.receive(ev("m.call.candidates", { call_id: "call1", party_id: "theirs", candidates: [{ candidate: "late", sdpMid: "0", sdpMLineIndex: 0 }] }));
     expect(h.peers[0]!.log).toContain("ice:late");
     h.peers[0]!.found("mine");
     h.tick(150);
@@ -366,7 +366,7 @@ describe("a call that comes in", () => {
   it("stops ringing when the caller gives up, or when my other session answers or turns it away", async () => {
     const a = setup();
     await a.s.receive(invite());
-    await a.s.receive(ev("m.call.hangup", { call_id: "call1" }));
+    await a.s.receive(ev("m.call.hangup", { call_id: "call1", party_id: "theirs" }));
     expect(a.last()).toMatchObject({ phase: "ended", endReason: "cancelled" });
     const b = setup();
     await b.s.receive(invite());
@@ -374,7 +374,7 @@ describe("a call that comes in", () => {
     expect(b.last()).toMatchObject({ phase: "ended", endReason: "cancelled" });
     const c = setup();
     await c.s.receive(invite());
-    await c.s.receive(ev("m.call.reject", { call_id: "call1" }, { sender: "@me:s" }));
+    await c.s.receive(ev("m.call.reject", { call_id: "call1", party_id: "my-other-session" }, { sender: "@me:s" }));
     expect(c.last()).toMatchObject({ phase: "ended" });
   });
 
@@ -413,7 +413,7 @@ describe("during a call", () => {
     h.s.setCameraOff(true);
     expect(h.mediaLog).toEqual(expect.arrayContaining(["mute:true", "camoff:true"]));
     expect(h.last()).toMatchObject({ muted: true, cameraOff: true });
-    await h.s.receive(ev("m.call.hangup", { call_id: callId }));
+    await h.s.receive(ev("m.call.hangup", { call_id: callId, party_id: "theirs" }));
     expect(h.last()).toMatchObject({ phase: "ended" });
     h.s.dismiss();
     expect(h.last()).toBeNull();
@@ -792,7 +792,7 @@ describe("failures of the signalling and the life of the call", () => {
     const callId = h.sent[0]!.content["call_id"];
     await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
     // Another session of this account answered, and the caller took it: this one is not in the call any more.
-    await h.s.receive(ev("m.call.select_answer", { call_id: callId, selected_party_id: "someone-else" }));
+    await h.s.receive(ev("m.call.select_answer", { call_id: callId, party_id: "theirs", selected_party_id: "someone-else" }));
     expect(h.last()).toMatchObject({ phase: "ended", endReason: "cancelled" });
     expect(h.mediaLog).toContain("stop");
     expect(h.peers[0]!.closed).toBe(true);
@@ -831,7 +831,7 @@ describe("failures of the signalling and the life of the call", () => {
     await flush();
     await flush();
     h.tick(15_000);
-    await placing;
+    await expect(placing).rejects.toThrow("the invitation could not be sent");
     expect(h.last()).toMatchObject({ phase: "ended", endReason: "failed" });
     expect(h.last()!.lastIssue).toMatchObject({ where: "send m.call.invite", message: "no answer after 15 s" });
     expect(h.mediaLog).toContain("stop");
@@ -841,7 +841,7 @@ describe("failures of the signalling and the life of the call", () => {
     expect(h.sent.filter((x) => x.type === "m.call.hangup")).toHaveLength(1);
   });
 
-  it("refuses a second description while one is being applied, without making it stale", async () => {
+  it("keeps the descriptions one at a time, and answers the one that waited", async () => {
     const h = setup({ videoPeer: { sendable: ["VP8"] } });
     const { callId, peer } = await upVideoCall(h, ["VP8"]);
     let release = () => {};
@@ -850,14 +850,16 @@ describe("failures of the signalling and the life of the call", () => {
     });
     const first = h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
     await flush();
-    const before = h.sent.length;
-    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
-    expect(h.last()!.lastIssue).toMatchObject({ where: "negotiation", message: "another one is still being applied" });
+    // The second offer waits behind the first; the peer is not changed while the first is being applied.
+    const second = h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    await flush();
+    expect(peer.log.filter((x) => x === "remote:offer")).toHaveLength(1);
     release();
     await first;
+    await second;
     await flush();
-    // The first negotiation was not made stale by the refusal: its answer goes out.
-    expect(h.sent.slice(before).some((x) => x.type === "m.call.negotiate")).toBe(true);
+    expect(peer.log.filter((x) => x === "remote:offer")).toHaveLength(2);
+    expect(h.sent.filter((x) => x.type === "m.call.negotiate")).toHaveLength(2);
   });
 
   it("keeps the connection to one description while a timed-out negotiation still runs", async () => {
@@ -871,18 +873,16 @@ describe("failures of the signalling and the life of the call", () => {
     h.tick(8000);
     await first;
     expect(h.last()!.lastIssue).toMatchObject({ where: "negotiation" });
-    // The native steps are still running: nothing else may change the peer meanwhile, and that is said.
-    const issues = h.last()!.issues;
-    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
-    expect(h.last()!.issues).toBe(issues + 1);
-    expect(h.last()!.lastIssue).toMatchObject({ message: "another one is still being applied" });
-    // It ends late: no answer, and the connection takes descriptions again.
+    // The native steps are still running: the next offer waits, and the peer is not changed meanwhile.
+    const second = h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    await flush();
+    expect(peer.log.filter((x) => x === "remote:offer")).toHaveLength(1);
+    // The timed-out one has no answer; when it really ends, the one that waited is applied.
     release();
+    await second;
     await flush();
-    const before = h.sent.length;
-    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
-    await flush();
-    expect(h.sent.slice(before).some((x) => x.type === "m.call.negotiate")).toBe(true);
+    expect(peer.log.filter((x) => x === "remote:offer")).toHaveLength(2);
+    expect(h.sent.filter((x) => x.type === "m.call.negotiate")).toHaveLength(1);
   });
 
   it("does not apply a negotiation that was found too late", async () => {

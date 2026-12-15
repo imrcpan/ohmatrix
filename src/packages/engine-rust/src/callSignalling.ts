@@ -21,6 +21,8 @@ export const INVITE_LIFETIME_MS = 60_000;
 const STALE_MS = INVITE_LIFETIME_MS;
 /** How long sending the invitation may take: the library's own requests are given days, and a call must not dial with the microphone on. */
 const INVITE_SEND_TIMEOUT_MS = 15_000;
+/** A call event send must not wait for the SDK's potentially long request timeout. */
+const SEND_TIMEOUT_MS = INVITE_SEND_TIMEOUT_MS;
 /** ICE candidates are sent together, after this wait from the first of a batch, so one event carries them all. */
 const CANDIDATE_BATCH_MS = 150;
 /** A batch of candidates that did not go out is tried again after this long, then after twice as long, up to the most below. */
@@ -36,6 +38,22 @@ export interface IceCandidate {
   candidate: string;
   sdpMid?: string | null;
   sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+interface PendingRemoteCandidate {
+  partyId: string;
+  candidate: IceCandidate;
+}
+
+interface RemoteIceUfrags {
+  byMid: Record<string, string>;
+  byIndex: (string | undefined)[];
+}
+
+interface QueuedNegotiation {
+  content: Record<string, unknown>;
+  resolve: () => void;
 }
 
 /** What it needs of a WebRTC peer connection: the same names as the standard, so the real one is passed as it is. */
@@ -149,7 +167,7 @@ interface Live {
   /** The other side's session id, once it has answered (or, for an incoming call, from its invitation). */
   remoteParty: string | null;
   /** Candidates that came before the remote description was set (they wait for it). */
-  pendingRemote: IceCandidate[];
+  pendingRemote: PendingRemoteCandidate[];
   remoteSet: boolean;
   /** Candidates found here, waiting to be sent together. */
   outgoing: IceCandidate[];
@@ -181,6 +199,12 @@ interface Live {
   negotiation: number;
   /** An answer or a negotiation of the other side is being applied: a second one waits for it to finish. */
   processing: boolean;
+  /** Negotiations received while a native description operation is settling. */
+  negotiationQueue: QueuedNegotiation[];
+  negotiationActive: QueuedNegotiation | null;
+  negotiationDrain: boolean;
+  pendingLocalRenegotiation: boolean;
+  remoteUfrags: RemoteIceUfrags;
 }
 
 /** Whether the stream metadata of an event says that the other side's camera is on (a user-media stream whose video is not muted). */
@@ -197,6 +221,41 @@ function isDescription(d: unknown): d is SessionDescription {
   if (!d || typeof d !== "object") return false;
   const x = d as SessionDescription;
   return typeof x.sdp === "string" && (x.type === "offer" || x.type === "answer");
+}
+
+function partyIdOf(content: Record<string, unknown>): string | null {
+  const id = content["party_id"];
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+function remoteIceUfrags(sdp: string): RemoteIceUfrags {
+  let sessionUfrag: string | undefined;
+  const media: { mid?: string; ufrag?: string }[] = [];
+  let current: { mid?: string; ufrag?: string } | null = null;
+  for (const line of sdp.split(/\r?\n/)) {
+    if (line.startsWith("m=")) {
+      current = {};
+      media.push(current);
+    } else if (line.startsWith("a=ice-ufrag:")) {
+      const ufrag = line.slice("a=ice-ufrag:".length).trim();
+      if (current) current.ufrag = ufrag;
+      else sessionUfrag = ufrag;
+    } else if (line.startsWith("a=mid:") && current) current.mid = line.slice("a=mid:".length);
+  }
+  const byMid: Record<string, string> = {};
+  const byIndex = media.map((section) => section.ufrag ?? sessionUfrag);
+  media.forEach((section, index) => {
+    if (section.mid) {
+      const ufrag = byIndex[index];
+      if (ufrag) byMid[section.mid] = ufrag;
+    }
+  });
+  return { byMid, byIndex };
+}
+
+function candidateUfrag(candidate: IceCandidate): string | undefined {
+  if (candidate.usernameFragment) return candidate.usernameFragment;
+  return /(?:^|\s)ufrag\s+([^\s]+)/.exec(candidate.candidate)?.[1];
 }
 
 /** How often the video of a connected call is looked at. */
@@ -243,6 +302,10 @@ export class CallSignalling {
   private fail(c: Live | null, where: string, err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : `a value, not an error: ${String(err)}`;
+    if (c && (c.ended || c.info.phase === "ended")) {
+      this.t.log?.("failed:", where, "-", detail, "(call already ended)");
+      return;
+    }
     if (c) {
       c.info.issues += 1;
       c.info.lastIssue = { at: this.t.now(), where, message };
@@ -262,23 +325,97 @@ export class CallSignalling {
     this.t.log?.("failed:", where, "-", detail);
   }
 
-  /** Sends one event; false when it could not be sent (the failure is in the state and the log, never dropped). */
-  private async send(c: Live, type: string, extra: Record<string, unknown>): Promise<boolean> {
+  /** Send one call event with a deadline, observing late completion as well. */
+  private async sendEvent(
+    roomId: string,
+    type: string,
+    content: Record<string, unknown>,
+    onFailure: (err: unknown) => void,
+    onLateSuccess?: () => void,
+  ): Promise<boolean> {
     this.t.log?.("send", type);
+    let operation: Promise<void>;
     try {
-      await this.t.send(c.info.roomId, type, this.content(c, extra));
-      return true;
+      operation = this.t.send(roomId, type, content);
     } catch (err) {
-      // A hangup or a candidate that cannot be sent leaves nothing to do but say so: the call goes on, or ends by the other side's
-      // timeout, and the log and the state hold the failure.
-      this.fail(c, `send ${type}`, err);
+      onFailure(err);
       return false;
     }
+    let stopDeadline = () => {};
+    let timedOut = false;
+    const deadline = new Promise<never>((_, reject) => {
+      stopDeadline = this.t.later(() => {
+        timedOut = true;
+        reject(new Error(`no answer after ${SEND_TIMEOUT_MS / 1000} s`));
+      }, SEND_TIMEOUT_MS);
+    });
+    try {
+      await Promise.race([operation, deadline]);
+      return true;
+    } catch (err) {
+      onFailure(err);
+      if (timedOut) {
+        void operation.then(
+          () => {
+            try {
+              onLateSuccess?.();
+            } catch (lateError) {
+              const detail = lateError instanceof Error ? `${lateError.name}: ${lateError.message}` : String(lateError);
+              this.t.log?.("failed:", `late send ${type}`, "-", detail);
+            }
+          },
+          (lateError) => {
+            const detail = lateError instanceof Error ? `${lateError.name}: ${lateError.message}` : String(lateError);
+            this.t.log?.("failed:", `late send ${type}`, "-", detail);
+          },
+        );
+      }
+      return false;
+    } finally {
+      stopDeadline();
+    }
+  }
+
+  /** Sends one call event; a failed send is reflected in the call state and log. */
+  private send(c: Live, type: string, extra: Record<string, unknown>, onLateSuccess?: () => void): Promise<boolean> {
+    return this.sendEvent(c.info.roomId, type, this.content(c, extra), (err) => this.fail(c, `send ${type}`, err), onLateSuccess);
   }
 
   /** Whether this call is still the one on the screen and not over: every step that awaited asks before it goes on. */
   private live(c: Live): boolean {
     return this.call === c && !c.ended;
+  }
+
+  /** Compare a candidate generation when both the candidate and active SDP expose its ufrag. */
+  private candidateMatchesRemote(c: Live, candidate: IceCandidate): boolean {
+    const received = candidateUfrag(candidate);
+    if (!received) return true;
+    const index = candidate.sdpMLineIndex;
+    const expected = candidate.sdpMid ? c.remoteUfrags.byMid[candidate.sdpMid] : undefined;
+    const active = expected ?? (typeof index === "number" ? c.remoteUfrags.byIndex[index] : undefined);
+    if (!active || active === received) return true;
+    this.t.log?.("ignored candidate from an inactive ICE generation", candidate.sdpMid ?? index);
+    return false;
+  }
+
+  private async drainRemoteCandidates(c: Live): Promise<void> {
+    const peer = c.peer;
+    if (!peer) return;
+    while (this.live(c) && c.remoteSet && c.pendingRemote.length) {
+      const batch = c.pendingRemote.splice(0);
+      let added = false;
+      for (const pending of batch) {
+        if (pending.partyId !== c.remoteParty) continue;
+        if (!this.candidateMatchesRemote(c, pending.candidate)) {
+          c.pendingRemote.push(pending);
+          continue;
+        }
+        added = true;
+        await peer.addIceCandidate(pending.candidate).catch((err) => this.fail(c, "candidate", err));
+        if (!this.live(c)) return;
+      }
+      if (!added) return;
+    }
   }
 
   /** The TURN servers, or none, with what asking for them said kept in the state and told to whoever shows it. */
@@ -332,7 +469,12 @@ export class CallSignalling {
     if (!c.outgoing.length || (!c.info.incoming && !c.remoteParty)) return;
     const candidates = c.outgoing.splice(0);
     void this.send(c, "m.call.candidates", {
-      candidates: candidates.map((x) => ({ candidate: x.candidate, sdpMid: x.sdpMid ?? "", sdpMLineIndex: x.sdpMLineIndex ?? 0 })),
+      candidates: candidates.map((x) => ({
+        candidate: x.candidate,
+        sdpMid: x.sdpMid ?? "",
+        sdpMLineIndex: x.sdpMLineIndex ?? 0,
+        ...(x.usernameFragment ? { usernameFragment: x.usernameFragment } : {}),
+      })),
     }).then((sent) => {
       if (!this.live(c)) return;
       if (sent) {
@@ -416,36 +558,24 @@ export class CallSignalling {
         this.end(c, "unanswered", true);
       }
     }, INVITE_LIFETIME_MS);
-    const sending = this.send(c, "m.call.invite", {
-      lifetime: INVITE_LIFETIME_MS,
-      offer,
-      invitee: peerUser,
-      ...this.streamMetadata(c),
-    });
-    let stopDeadline = () => {};
-    const deadline = new Promise<null>((resolve) => {
-      stopDeadline = this.t.later(() => resolve(null), INVITE_SEND_TIMEOUT_MS);
-    });
-    const sent = await Promise.race([sending, deadline]);
-    stopDeadline();
-    if (sent === null) {
-      // The room has not taken it: the call ends here with the failure on the screen (the devices stop in end). If the invitation
-      // does go out later, it is followed by a hangup, or the other side rings for a call that is over.
-      this.fail(c, "send m.call.invite", new Error("no answer after 15 s"));
-      this.end(c, "failed", true);
-      void sending.then((ok) => {
-        if (ok && !this.live(c)) void this.send(c, "m.call.hangup", { reason: "user_hangup" });
-      });
-      return;
-    }
+    const sent = await this.send(
+      c,
+      "m.call.invite",
+      {
+        lifetime: INVITE_LIFETIME_MS,
+        offer,
+        invitee: peerUser,
+        ...this.streamMetadata(c),
+      },
+      () => void this.send(c, "m.call.hangup", { reason: "user_hangup" }),
+    );
     if (!this.live(c)) {
-      // The invitation went out after the call was hung up here: the room is told, or the other side would ring for a call that is
-      // already over (the hangup it saw before the invite found no call to end).
+      // The invitation went out after the call was hung up here: tell the room so it does not ring for an ended call.
       if (sent) await this.send(c, "m.call.hangup", { reason: "user_hangup" });
       return;
     }
     if (!sent) {
-      // An invitation that did not go out leaves nobody to ring: the call is ended here, with the failure on the screen.
+      // The room did not take the invitation before its deadline, so nobody can ring.
       this.end(c, "failed", true);
       throw new Error("the invitation could not be sent");
     }
@@ -488,6 +618,11 @@ export class CallSignalling {
       ended: false,
       negotiation: 0,
       processing: false,
+      negotiationQueue: [],
+      negotiationActive: null,
+      negotiationDrain: false,
+      pendingLocalRenegotiation: false,
+      remoteUfrags: { byMid: {}, byIndex: [] },
     };
   }
 
@@ -551,20 +686,29 @@ export class CallSignalling {
       if (this.call === c || !this.call) this.t.media.stop();
       return;
     }
+    c.processing = true;
     try {
       await peer.setRemoteDescription(offer);
       if (!this.live(c)) return;
       c.remoteSet = true;
+      c.remoteUfrags = remoteIceUfrags(offer.sdp);
       this.orderVideo(c, offer.sdp);
-      for (const x of c.pendingRemote.splice(0)) {
-        await peer.addIceCandidate(x).catch((err) => this.fail(c, "candidate", err));
-        if (!this.live(c)) return;
-      }
+      await this.drainRemoteCandidates(c);
       const answer = await peer.createAnswer();
       if (!this.live(c)) return;
       await peer.setLocalDescription(answer);
       if (!this.live(c)) return;
-      const sent = await this.send(c, "m.call.answer", { answer, ...this.streamMetadata(c) });
+      const sent = await this.send(
+        c,
+        "m.call.answer",
+        { answer, ...this.streamMetadata(c) },
+        () => void this.send(c, "m.call.hangup", { reason: "user_hangup" }),
+      );
+      await this.drainRemoteCandidates(c);
+      if (!this.live(c)) {
+        if (sent) void this.send(c, "m.call.hangup", { reason: "user_hangup" });
+        return;
+      }
       if (!sent) {
         // The other side never learns the call was picked up: it is ended here, with the failure on the screen.
         if (this.live(c)) this.end(c, "failed", true);
@@ -578,6 +722,9 @@ export class CallSignalling {
         this.end(c, "failed", true);
       }
       return;
+    } finally {
+      c.processing = false;
+      this.drainNegotiations(c);
     }
     // The candidates found while the answer was being made go now.
     this.flushCandidates(c);
@@ -658,19 +805,24 @@ export class CallSignalling {
   private async renegotiate(c: Live): Promise<void> {
     const peer = c.peer;
     if (!peer || c.makingOffer || c.info.phase !== "connected") return;
+    if (c.processing || c.negotiationDrain || c.negotiationQueue.length) {
+      c.pendingLocalRenegotiation = true;
+      this.drainNegotiations(c);
+      return;
+    }
+    c.processing = true;
     c.makingOffer = true;
     try {
       const offer = await peer.createOffer();
-      if (!this.live(c)) {
-        c.makingOffer = false;
-        return;
-      }
+      if (!this.live(c)) return;
       await peer.setLocalDescription(offer);
-      if (!this.live(c)) {
+      if (!this.live(c)) return;
+      const sent = await this.send(c, "m.call.negotiate", { description: offer, lifetime: OFFER_TIMEOUT_MS, ...this.streamMetadata(c) });
+      if (!this.live(c) || !sent) {
         c.makingOffer = false;
+        if (this.live(c) && c.info.videoNotice === "switching") this.notice(c, "unavailable");
         return;
       }
-      await this.send(c, "m.call.negotiate", { description: offer, lifetime: OFFER_TIMEOUT_MS, ...this.streamMetadata(c) });
       // An answer that does not come must not shut the door on the next try.
       this.t.later(() => {
         if (!this.live(c) || !c.makingOffer) return;
@@ -680,10 +832,19 @@ export class CallSignalling {
         // The other side does not take part in this (it may not know the event): trying again would meet the same silence.
         c.stopWatch?.();
         c.stopWatch = null;
+        this.drainNegotiations(c);
       }, OFFER_TIMEOUT_MS);
     } catch (err) {
       c.makingOffer = false;
       this.fail(c, "negotiate again", err);
+    } finally {
+      try {
+        if (this.live(c) && c.remoteSet && !c.negotiationQueue.length) await this.drainRemoteCandidates(c);
+      } catch (err) {
+        this.fail(c, "candidate", err);
+      }
+      c.processing = false;
+      this.drainNegotiations(c);
     }
   }
 
@@ -783,46 +944,105 @@ export class CallSignalling {
   }
 
   /** The other side offers again (`m.call.negotiate` with an offer), or answers an offer of mine. */
-  private async negotiated(c: Live, content: Record<string, unknown>): Promise<void> {
+  private async negotiated(c: Live, content: Record<string, unknown>, token: number): Promise<SessionDescription | null> {
     const peer = c.peer;
     const d = content["description"];
     if (!peer || !isDescription(d)) {
       if (peer) this.fail(c, "negotiation", new Error("the description cannot be read"));
-      return;
+      return null;
     }
-    // One description at a time: a second offer must not change the peer while the one before it is still being applied (the
-    // native calls cannot be cancelled, and overlapping them loses offers and corrupts the state). The check is before the token,
-    // or an offer that is refused here would make the one being applied stale too.
-    if (c.processing) {
-      this.fail(c, "negotiation", new Error("another one is still being applied"));
-      return;
-    }
-    c.processing = true;
-    // A negotiation that timed out is stale: its late steps must not touch the peer or send an answer that is no longer wanted.
-    const token = ++c.negotiation;
     const current = () => this.live(c) && c.negotiation === token;
-    try {
-      if (d.type === "answer") {
-        if (!c.makingOffer) return;
-        c.makingOffer = false;
-        await peer.setRemoteDescription(d);
-        return;
-      }
-      // Both sides offering at once: the one that is polite (the one called) gives way, the other ignores the offer that crossed its own.
-      const polite = c.info.incoming;
-      if (c.makingOffer && !polite) return;
+    if (d.type === "answer") {
+      if (!c.makingOffer) return null;
       c.makingOffer = false;
       await peer.setRemoteDescription(d);
-      if (!current()) return;
-      this.orderVideo(c, d.sdp);
-      const answer = await peer.createAnswer();
-      if (!current()) return;
-      await peer.setLocalDescription(answer);
-      if (!current()) return;
-      await this.send(c, "m.call.negotiate", { description: answer, lifetime: OFFER_TIMEOUT_MS, ...this.streamMetadata(c) });
-    } finally {
-      c.processing = false;
+      if (!current()) return null;
+      c.remoteSet = true;
+      c.remoteUfrags = remoteIceUfrags(d.sdp);
+      await this.drainRemoteCandidates(c);
+      return null;
     }
+    // Both sides offering at once: the one that is polite (the one called) gives way, the other ignores the offer that crossed its own.
+    const polite = c.info.incoming;
+    if (c.makingOffer && !polite) return null;
+    c.makingOffer = false;
+    await peer.setRemoteDescription(d);
+    if (!current()) return null;
+    c.remoteSet = true;
+    c.remoteUfrags = remoteIceUfrags(d.sdp);
+    this.orderVideo(c, d.sdp);
+    await this.drainRemoteCandidates(c);
+    if (!current()) return null;
+    const answer = await peer.createAnswer();
+    if (!current()) return null;
+    await peer.setLocalDescription(answer);
+    if (!current()) return null;
+    return answer;
+  }
+
+  private queueNegotiation(c: Live, content: Record<string, unknown>): Promise<void> {
+    return new Promise((resolve) => {
+      c.negotiationQueue.push({ content, resolve });
+      this.drainNegotiations(c);
+    });
+  }
+
+  private drainNegotiations(c: Live): void {
+    if (c.negotiationDrain || c.processing) return;
+    if (!c.negotiationQueue.length) {
+      if (c.pendingLocalRenegotiation && !c.makingOffer && this.live(c)) {
+        c.pendingLocalRenegotiation = false;
+        void this.renegotiate(c);
+      }
+      return;
+    }
+    c.negotiationDrain = true;
+    void (async () => {
+      try {
+        while (this.live(c) && c.negotiationQueue.length) {
+          const item = c.negotiationQueue.shift()!;
+          c.negotiationActive = item;
+          c.processing = true;
+          const token = ++c.negotiation;
+          const operation = this.negotiated(c, item.content, token);
+          let stopDeadline = () => {};
+          let timedOut = false;
+          const deadline = new Promise<never>((_, reject) => {
+            stopDeadline = this.t.later(() => {
+              timedOut = true;
+              reject(new Error("no end to it after 8 s"));
+            }, NEGOTIATE_TIMEOUT_MS);
+          });
+          try {
+            const answer = await Promise.race([operation, deadline]);
+            stopDeadline();
+            if (answer && this.live(c) && c.negotiation === token) {
+              await this.send(c, "m.call.negotiate", { description: answer, lifetime: OFFER_TIMEOUT_MS, ...this.streamMetadata(c) }, () => {
+                if (!this.live(c)) void this.send(c, "m.call.hangup", { reason: "user_hangup" });
+              });
+            }
+          } catch (err) {
+            c.negotiation += 1;
+            this.fail(c, "negotiation", err);
+            item.resolve();
+            if (timedOut) {
+              await operation.catch((lateError) => {
+                const detail = lateError instanceof Error ? `${lateError.name}: ${lateError.message}` : String(lateError);
+                this.t.log?.("failed:", "late negotiation operation", "-", detail);
+              });
+            }
+          } finally {
+            stopDeadline();
+            c.processing = false;
+            c.negotiationActive = null;
+            item.resolve();
+          }
+        }
+      } finally {
+        c.negotiationDrain = false;
+        if (this.live(c) && !c.processing) this.drainNegotiations(c);
+      }
+    })();
   }
 
   private end(c: Live, reason: EndReason, keep: boolean) {
@@ -841,6 +1061,10 @@ export class CallSignalling {
     c.stopBatch?.();
     c.stopRetry?.();
     c.stopWatch?.();
+    c.pendingLocalRenegotiation = false;
+    c.negotiationActive?.resolve();
+    c.negotiationActive = null;
+    for (const item of c.negotiationQueue.splice(0)) item.resolve();
     try {
       c.peer?.close();
     } catch (err) {
@@ -874,15 +1098,20 @@ export class CallSignalling {
       // An invitation for someone else, or one that has rung out before it was found.
       const invitee = e.content["invitee"];
       if (typeof invitee === "string" && invitee !== this.me()) return;
+      const inviteParty = partyIdOf(e.content);
+      if (!inviteParty) {
+        this.t.log?.("ignored an invitation without a party id", e.eventId);
+        return;
+      }
       const lifetime = Number(e.content["lifetime"]) || INVITE_LIFETIME_MS;
       if (e.ageMs >= Math.min(lifetime, STALE_MS)) return;
       // A call that has ended and is only still on the screen does not make the line busy: a new invitation takes its place.
       if (c && c.info.phase === "ended") this.call = null;
       if (this.call && this.call.info.callId !== callId) {
         // Busy: another call is on. The caller is told, and nothing rings.
-        await this.t
-          .send(e.roomId, "m.call.reject", { call_id: callId, party_id: this.t.newId(), version: VERSION, reason: "user_busy" })
-          .catch((err) => this.fail(null, "reject a second call", err));
+        await this.sendEvent(e.roomId, "m.call.reject", { call_id: callId, party_id: this.t.newId(), version: VERSION, reason: "user_busy" }, (err) =>
+          this.fail(null, "reject a second call", err),
+        );
         return;
       }
       if (this.call) return; // the same invitation again
@@ -893,7 +1122,8 @@ export class CallSignalling {
       }
       const next = this.make(e.roomId, e.sender, /m=video/.test(offer.sdp), true, callId);
       next.offer = offer;
-      next.remoteParty = typeof e.content["party_id"] === "string" ? (e.content["party_id"] as string) : null;
+      next.remoteParty = inviteParty;
+      next.remoteUfrags = remoteIceUfrags(offer.sdp);
       next.remoteCameraOn = cameraOnIn(e.content);
       next.inviteLifetime = lifetime;
       this.call = next;
@@ -921,20 +1151,16 @@ export class CallSignalling {
     }
 
     if (e.type === "m.call.answer") {
+      const answerParty = partyIdOf(e.content);
       if (mine) {
         // Another session of mine answered a call I was being rung for: it is no longer mine to answer.
-        if (c.info.incoming && c.info.phase === "ringing" && e.content["party_id"] !== c.party) this.end(c, "cancelled", true);
+        if (answerParty && answerParty !== c.party && c.info.incoming && c.info.phase === "ringing") this.end(c, "cancelled", true);
         return;
       }
       if (c.info.incoming || c.remoteParty) return; // an answer to a call I did not place, or a second answer: the first one stands
-      c.remoteParty = typeof e.content["party_id"] === "string" ? (e.content["party_id"] as string) : "unknown";
-      c.remoteCameraOn = cameraOnIn(e.content);
-      c.stopTimer?.();
-      c.stopTimer = null;
-      c.info.phase = "connecting";
       const answer = e.content["answer"];
-      if (!isDescription(answer) || !c.peer) {
-        this.fail(c, "the other side's answer", new Error("the answer cannot be read"));
+      if (!answerParty || !isDescription(answer) || !c.peer) {
+        this.fail(c, "the other side's answer", new Error("the answer or its party id cannot be read"));
         this.end(c, "failed", true);
         return;
       }
@@ -943,21 +1169,26 @@ export class CallSignalling {
         this.fail(c, "the other side's answer", new Error("another one is still being applied"));
         return;
       }
+      c.remoteParty = answerParty;
+      c.pendingRemote = c.pendingRemote.filter((candidate) => candidate.partyId === answerParty);
+      c.remoteCameraOn = cameraOnIn(e.content);
+      c.stopTimer?.();
+      c.stopTimer = null;
+      c.info.phase = "connecting";
       c.processing = true;
       try {
         await c.peer.setRemoteDescription(answer);
         if (!this.live(c)) return;
         c.remoteSet = true;
-        for (const x of c.pendingRemote.splice(0)) {
-          await c.peer.addIceCandidate(x).catch((err) => this.fail(c, "candidate", err));
-          if (!this.live(c)) return;
-        }
+        c.remoteUfrags = remoteIceUfrags(answer.sdp);
+        await this.drainRemoteCandidates(c);
       } catch (err) {
         this.fail(c, "the other side's answer", err);
         if (this.live(c)) this.end(c, "failed", true);
         return;
       } finally {
         c.processing = false;
+        this.drainNegotiations(c);
       }
       // Tell the other side which of its answers is the one used, then send what waited.
       await this.send(c, "m.call.select_answer", { selected_party_id: c.remoteParty });
@@ -967,8 +1198,8 @@ export class CallSignalling {
     }
 
     if (e.type === "m.call.negotiate") {
-      // Only the other side's session that is in the call, not my own echo.
-      if (mine || (c.remoteParty && e.content["party_id"] !== c.remoteParty) || c.info.phase !== "connected") return;
+      // Only the other side's selected session is in the call, not my own echo or another device.
+      if (mine || !c.remoteParty || partyIdOf(e.content) !== c.remoteParty || c.info.phase !== "connected") return;
       // A negotiation found by a sync long after it was sent describes media that no longer is: applying it would overwrite the
       // description in force with an old one.
       const lifetime = Number(e.content["lifetime"]) || INVITE_LIFETIME_MS;
@@ -976,44 +1207,60 @@ export class CallSignalling {
         this.t.log?.("stale negotiation ignored", e.eventId);
         return;
       }
-      try {
-        // A negotiation that does not finish must not hold the call: it is given a little time, and what it says is in the log.
-        await Promise.race([
-          this.negotiated(c, e.content),
-          new Promise<never>((_, reject) => void this.t.later(() => reject(new Error("no end to it after 8 s")), NEGOTIATE_TIMEOUT_MS)),
-        ]);
-      } catch (err) {
-        // The call goes on as it was, and what failed is in the state for whoever looks at it. The negotiation made stale here cannot
-        // send its late answer after this.
-        c.negotiation += 1;
-        this.fail(c, "negotiation", err);
-      }
+      await this.queueNegotiation(c, e.content);
       return;
     }
 
     if (e.type === "m.call.candidates") {
       if (mine) return;
-      // Only the session that was picked is in the call: the candidates of another session of the same person (two devices
-      // answered) are not for this connection.
-      const from = e.content["party_id"];
-      if (c.remoteParty && typeof from === "string" && from !== c.remoteParty) return;
+      // Candidates belong to a session, not only to a user. Before the caller receives an answer, keep the party with each candidate
+      // so that candidates from the unselected answerers can be discarded once the answer picks one.
+      const from = partyIdOf(e.content);
+      if (!from) {
+        this.t.log?.("ignored candidates without a party id", e.eventId);
+        return;
+      }
+      if (c.remoteParty && from !== c.remoteParty) return;
       const raw = e.content["candidates"];
       const list = Array.isArray(raw) ? raw : [];
       if (!Array.isArray(raw)) this.t.log?.("failed:", "candidates that cannot be read", "-", e.eventId);
+      const incoming: PendingRemoteCandidate[] = [];
       for (const x of list) {
         if (!x || typeof x !== "object") continue;
-        const o = x as { candidate?: unknown; sdpMid?: unknown; sdpMLineIndex?: unknown };
+        const o = x as { candidate?: unknown; sdpMid?: unknown; sdpMLineIndex?: unknown; usernameFragment?: unknown };
         // An empty candidate is the end of them.
         if (typeof o.candidate !== "string" || !o.candidate) continue;
-        const cand: IceCandidate = {
-          candidate: o.candidate,
-          sdpMid: typeof o.sdpMid === "string" ? o.sdpMid : null,
-          sdpMLineIndex: typeof o.sdpMLineIndex === "number" ? o.sdpMLineIndex : null,
-        };
-        if (c.remoteSet && c.peer) {
-          await c.peer.addIceCandidate(cand).catch((err) => this.fail(c, "candidate", err));
-          if (!this.live(c)) return;
-        } else c.pendingRemote.push(cand);
+        incoming.push({
+          partyId: from,
+          candidate: {
+            candidate: o.candidate,
+            sdpMid: typeof o.sdpMid === "string" ? o.sdpMid : null,
+            sdpMLineIndex: typeof o.sdpMLineIndex === "number" ? o.sdpMLineIndex : null,
+            usernameFragment: typeof o.usernameFragment === "string" ? o.usernameFragment : null,
+          },
+        });
+      }
+      if (c.remoteSet && c.peer && !c.processing) {
+        c.processing = true;
+        try {
+          for (const pending of incoming) {
+            if (pending.partyId !== c.remoteParty) continue;
+            if (!this.candidateMatchesRemote(c, pending.candidate)) {
+              if (c.pendingRemote.length < 512) c.pendingRemote.push(pending);
+              continue;
+            }
+            await c.peer.addIceCandidate(pending.candidate).catch((err) => this.fail(c, "candidate", err));
+            if (!this.live(c)) return;
+          }
+          if (!c.negotiationQueue.length) await this.drainRemoteCandidates(c);
+        } finally {
+          c.processing = false;
+          this.drainNegotiations(c);
+        }
+      } else {
+        const available = Math.max(0, 512 - c.pendingRemote.length);
+        c.pendingRemote.push(...incoming.slice(0, available));
+        if (available < incoming.length) this.t.log?.("dropped excess pending ICE candidates", e.eventId);
       }
       return;
     }
@@ -1022,6 +1269,7 @@ export class CallSignalling {
       if (mine) return;
       // Two sessions of the other person answered, and the caller took one: this one is not in the call any more, and its
       // microphone and camera must not stay on behind a call that looks connected.
+      if (!c.remoteParty || partyIdOf(e.content) !== c.remoteParty) return;
       const picked = e.content["selected_party_id"];
       if (typeof picked === "string" && picked !== c.party) {
         this.t.log?.("the call was not selected", c.info.callId);
@@ -1031,11 +1279,18 @@ export class CallSignalling {
     }
 
     if (e.type === "m.call.hangup" || e.type === "m.call.reject") {
-      if (mine) {
-        // My other session turned a ringing call away: it stops ringing here too.
-        if (c.info.incoming && c.info.phase === "ringing") this.end(c, "cancelled", true);
+      const controlParty = partyIdOf(e.content);
+      if (!controlParty) {
+        this.t.log?.("ignored a control event without a party id", e.type, e.eventId);
         return;
       }
+      if (mine) {
+        // My other session turned a ringing call away: it stops ringing here too.
+        if (controlParty !== c.party && c.info.incoming && c.info.phase === "ringing") this.end(c, "cancelled", true);
+        return;
+      }
+      // Before connection, another session of the target user may reject the invitation. Once connected, only the selected session can end it.
+      if (c.info.phase === "connected" && controlParty !== c.remoteParty) return;
       const reason = e.content["reason"];
       const wasRinging = c.info.phase === "ringing";
       this.end(
