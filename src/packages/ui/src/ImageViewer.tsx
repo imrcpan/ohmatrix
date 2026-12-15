@@ -5,13 +5,13 @@ import { useInsets, useScale, useViewport } from "./viewport.js";
 import { Icon, type IconName } from "./Icon.js";
 import { fontFamily } from "./theme.js";
 import { TopNotice } from "./TopNotice.js";
-import { clamp, MAX, MIN, pinchedScale } from "./viewerMath.js";
+import { clamp, MAX, MIN, pinchedScale, takesDrag } from "./viewerMath.js";
 
 const STEP = 1.25;
 /** How long a tap on the dim waits for a second one before the viewer closes (ms). */
 const CLOSE_DELAY = 300;
 /** How long the zoom of a double tap takes (ms). */
-const GLIDE_MS = 200;
+const GLIDE_MS = 130;
 
 /** Quick off the mark and slow to settle (a quintic ease-out): it moves at once, and the speed of a zoom is never constant. */
 const ease = (k: number) => 1 - Math.pow(1 - k, 5);
@@ -79,8 +79,9 @@ export function ImageViewer(props: {
   /** Where the picture was on the screen when it was pressed: it then grows from there to its place instead of fading in, and shrinks back to it on leaving. */
   origin?: ViewRect | undefined;
   /**
-   * The desktop way (the desktop client, or the web in any landscape window): a click on the dim closes at once and a click on the picture does nothing (a double
-   * click on it still zooms). The other way, a tap on either closes after a short wait, and two taps anywhere zoom.
+   * The desktop way (the desktop client, or the web in any landscape window): a click on the dim closes at once, and a click
+   * on the picture closes after a short wait unless a second click follows (a double click zooms). The other way, a tap on
+   * either closes after the wait, and two taps anywhere zoom.
    */
   desktop?: boolean | undefined;
   /** A short message above the toolbar, e.g. that the picture was saved. */
@@ -125,6 +126,11 @@ export function ImageViewer(props: {
   };
   useEffect(() => {
     if (props.visible && props.origin) {
+      // A close that was cut short (the viewer opened again before it ended) must not leave the next one locked out, and a
+      // tap of the call before this one must not count as the first of a double tap now.
+      closed.current = false;
+      cancelClose();
+      lastTap.current = 0;
       latest.current.open = 0;
       setOpen(0);
       moveTo(1);
@@ -192,20 +198,22 @@ export function ImageViewer(props: {
   const distanceOf = (touches: ReadonlyArray<{ pageX: number; pageY: number }>) =>
     Math.hypot(touches[0]!.pageX - touches[1]!.pageX, touches[0]!.pageY - touches[1]!.pageY);
   const responder = useMemo(() => {
-    // Two fingers pinch; one finger drags a picture that is zoomed in. The capture phase takes the touch from the
-    // picture's own press, so a pinch that begins on it still works.
-    const wants = (touches: ReadonlyArray<unknown>) => touches.length >= 2 || latest.current.scale > 1;
+    // Two fingers pinch, and take the touch at once. One finger drags a picture that is zoomed in, but only once it has
+    // really moved: taking it on the first pixel turned the small movement of a tap (or of a press on a button) into a
+    // drag, the press was cancelled, and a zoomed picture could then be neither tapped nor closed nor saved.
     return PanResponder.create({
-      onStartShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length >= 2,
-      onMoveShouldSetPanResponderCapture: (e) => wants(e.nativeEvent.touches),
-      onPanResponderGrant: (e) => {
+      onStartShouldSetPanResponderCapture: (e) => (e.nativeEvent.touches?.length ?? 0) >= 2,
+      onMoveShouldSetPanResponderCapture: (e, g) => takesDrag(latest.current.scale, e.nativeEvent.touches?.length ?? 0, g.dx, g.dy),
+      onPanResponderGrant: (e, g) => {
         stopGlide();
-        start.current = latest.current.pan;
-        const t = e.nativeEvent.touches;
+        // The touch is taken only after the slop is past: the picture starts from where it is, and the movement that took it
+        // does not make it jump.
+        start.current = { x: latest.current.pan.x - g.dx, y: latest.current.pan.y - g.dy };
+        const t = e.nativeEvent.touches ?? [];
         pinch.current = t.length >= 2 ? { distance: distanceOf(t), scale: latest.current.scale } : null;
       },
       onPanResponderMove: (e, g) => {
-        const t = e.nativeEvent.touches;
+        const t = e.nativeEvent.touches ?? [];
         if (t.length >= 2) {
           pinch.current ??= { distance: distanceOf(t), scale: latest.current.scale };
           setScale(pinchedScale(pinch.current.scale, pinch.current.distance, distanceOf(t)));
@@ -266,11 +274,17 @@ export function ImageViewer(props: {
   const onTap = (onDim: boolean) => {
     const now = Date.now();
     if (props.desktop) {
+      // The dim closes at once. The picture waits for a second click (a double click zooms), as on a phone; a click on it
+      // that is not part of one closes the viewer too, so a click that is meant to leave is never swallowed.
       if (onDim) return close();
       if (now - lastTap.current < 320) {
+        cancelClose();
         glideTo(latest.current.scale === 1 ? 2 : 1, latest.current.scale === 1 ? latest.current.pan : { x: 0, y: 0 });
         lastTap.current = 0;
-      } else lastTap.current = now;
+        return;
+      }
+      lastTap.current = now;
+      closing.current = setTimeout(close, CLOSE_DELAY);
       return;
     }
     if (now - lastTap.current < 320) {
