@@ -127,7 +127,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Source code on GitHub",
-      license: "OhMatrix is free software, released under the GNU GPL v3. Matrix is an open standard of the Matrix.org Foundation.",
+      license: "OhMatrix is free software, released under the GNU GPL v3.",
     },
   },
 
@@ -183,7 +183,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "源代码在 GitHub 上",
-      license: "OhMatrix 是自由软件，以 GNU GPL v3 发布。Matrix 是 Matrix.org 基金会的开放标准。",
+      license: "OhMatrix 是自由软件，以 GNU GPL v3 发布。",
     },
   },
 
@@ -239,7 +239,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "原始碼在 GitHub 上",
-      license: "OhMatrix 是自由軟體，以 GNU GPL v3 發布。Matrix 是 Matrix.org 基金會的開放標準。",
+      license: "OhMatrix 是自由軟體，以 GNU GPL v3 發布。",
     },
   },
 
@@ -295,7 +295,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Código fuente en GitHub",
-      license: "OhMatrix es software libre, publicado bajo la GNU GPL v3. Matrix es un estándar abierto de la Fundación Matrix.org.",
+      license: "OhMatrix es software libre, publicado bajo la GNU GPL v3.",
     },
   },
 
@@ -351,7 +351,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Code source sur GitHub",
-      license: "OhMatrix est un logiciel libre, publié sous la GNU GPL v3. Matrix est un standard ouvert de la Fondation Matrix.org.",
+      license: "OhMatrix est un logiciel libre, publié sous la GNU GPL v3.",
     },
   },
 
@@ -407,7 +407,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Quellcode auf GitHub",
-      license: "OhMatrix ist freie Software, veröffentlicht unter der GNU GPL v3. Matrix ist ein offener Standard der Matrix.org Foundation.",
+      license: "OhMatrix ist freie Software, veröffentlicht unter der GNU GPL v3.",
     },
   },
 
@@ -463,7 +463,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Código-fonte no GitHub",
-      license: "OhMatrix é software livre, publicado sob a GNU GPL v3. Matrix é um padrão aberto da Fundação Matrix.org.",
+      license: "OhMatrix é software livre, publicado sob a GNU GPL v3.",
     },
   },
 
@@ -519,7 +519,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Codice sorgente su GitHub",
-      license: "OhMatrix è software libero, pubblicato sotto la GNU GPL v3. Matrix è uno standard aperto della Matrix.org Foundation.",
+      license: "OhMatrix è software libero, pubblicato sotto la GNU GPL v3.",
     },
   },
 
@@ -575,7 +575,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Исходный код на GitHub",
-      license: "OhMatrix — свободное ПО, выпущенное под GNU GPL v3. Matrix — открытый стандарт Matrix.org Foundation.",
+      license: "OhMatrix — свободное ПО, выпущенное под GNU GPL v3.",
     },
   },
 
@@ -631,7 +631,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "GitHub のソースコード",
-      license: "OhMatrix は自由ソフトウェアで、GNU GPL v3 の下で公開されています。Matrix は Matrix.org Foundation のオープン標準です。",
+      license: "OhMatrix は自由ソフトウェアで、GNU GPL v3 の下で公開されています。",
     },
   },
 
@@ -687,7 +687,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "GitHub의 소스 코드",
-      license: "OhMatrix는 자유 소프트웨어이며 GNU GPL v3로 배포됩니다. Matrix는 Matrix.org 재단의 열린 표준입니다.",
+      license: "OhMatrix는 자유 소프트웨어이며 GNU GPL v3로 배포됩니다.",
     },
   },
 
@@ -743,7 +743,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "GitHub पर स्रोत कोड",
-      license: "OhMatrix मुक्त सॉफ़्टवेयर है, GNU GPL v3 के अंतर्गत जारी। Matrix, Matrix.org फ़ाउंडेशन का खुला मानक है।",
+      license: "OhMatrix मुक्त सॉफ़्टवेयर है, GNU GPL v3 के अंतर्गत जारी।",
     },
   },
 
@@ -799,7 +799,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "GitHub-এ সোর্স কোড",
-      license: "OhMatrix মুক্ত সফটওয়্যার, GNU GPL v3-এর অধীনে প্রকাশিত। Matrix হলো Matrix.org ফাউন্ডেশনের একটি খোলা মান।",
+      license: "OhMatrix মুক্ত সফটওয়্যার, GNU GPL v3-এর অধীনে প্রকাশিত।",
     },
   },
 
@@ -855,7 +855,7 @@ export const TEXT: Record<LangId, SiteText> = {
     },
     footer: {
       source: "Kode sumber di GitHub",
-      license: "OhMatrix adalah perangkat lunak bebas, dirilis di bawah GNU GPL v3. Matrix adalah standar terbuka dari Matrix.org Foundation.",
+      license: "OhMatrix adalah perangkat lunak bebas, dirilis di bawah GNU GPL v3.",
     },
   },
 };

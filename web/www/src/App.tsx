@@ -163,7 +163,7 @@ export function App() {
       </View>
 
       <View style={[styles.footer, { borderTopColor: c.line }]}>
-        <Text style={{ color: c.muted, fontSize: 14 }}>
+        <Text style={{ color: c.muted, fontSize: 14, textAlign: "center" }}>
           <Link href={GITHUB} external style={{ color: c.accent }}>
             <Words text={t.footer.source} lang={lang} />
           </Link>
