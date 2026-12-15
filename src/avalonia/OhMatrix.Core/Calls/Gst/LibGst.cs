@@ -57,9 +57,12 @@ internal static unsafe partial class LibGst {
             tried = true;
             try {
                 gst_init(IntPtr.Zero, IntPtr.Zero);
-                // webrtcbin does nothing without the elements of libnice (a separate package on some systems).
+                // webrtcbin does nothing without the elements of libnice (a separate package on some systems). What comes in is
+                // decoded by the depayloaders and decoders too: without them a call would connect and stay silent.
                 ready = Has("webrtcbin") && Has("nicesrc") && Has("opusenc") &&
-                        Has("vp8enc");
+                        Has("rtpopuspay") && Has("rtpopusdepay") &&
+                        Has("opusdec") && Has("vp8enc") && Has("rtpvp8pay") &&
+                        Has("rtpvp8depay") && Has("vp8dec") && Has("appsink");
             } catch (Exception e) when (e is DllNotFoundException
                                             or EntryPointNotFoundException) {
                 logger.Exception("LibGst", e);
@@ -265,6 +268,9 @@ internal static unsafe partial class LibGst {
     public static partial int g_value_get_int(ref GValue value);
 
     [LibraryImport("gobject")]
+    public static partial int g_value_get_boolean(ref GValue value);
+
+    [LibraryImport("gobject")]
     public static partial IntPtr g_value_get_boxed(IntPtr value);
 
     [LibraryImport("gobject")]
@@ -374,6 +380,19 @@ internal static unsafe partial class LibGst {
     [LibraryImport("gst")]
     public static partial IntPtr gst_element_get_bus(IntPtr element);
 
+    [LibraryImport("gst")]
+    public static partial void gst_bus_set_flushing(IntPtr bus, int flushing);
+
+    [LibraryImport("gst")]
+    public static partial void gst_message_parse_error(IntPtr message,
+        out IntPtr error, out IntPtr debug);
+
+    [LibraryImport("gst")]
+    public static partial void gst_message_unref(IntPtr message);
+
+    [LibraryImport("glib")]
+    public static partial void g_error_free(IntPtr error);
+
     /// <summary>Waits for a message of the kinds in <paramref name="types"/> (bit flags: 1 end of stream, 2 error); zero when none came in time.</summary>
     [LibraryImport("gst")]
     public static partial IntPtr gst_bus_timed_pop_filtered(IntPtr bus,
@@ -421,6 +440,9 @@ internal static unsafe partial class LibGst {
 
     [LibraryImport("gst")]
     public static partial IntPtr gst_promise_get_reply(IntPtr promise);
+
+    [LibraryImport("gst")]
+    public static partial void gst_promise_interrupt(IntPtr promise);
 
     [LibraryImport("gst")]
     public static partial nuint gst_promise_get_type();

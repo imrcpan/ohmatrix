@@ -40,6 +40,9 @@ public interface IPeer {
 
     /// <summary>The connection is up or has gone down.</summary>
     event Action<PeerState>? Connection;
+
+    /// <summary>What the media could not do (a relay server refused, a stream that cannot be decoded), for the call to show.</summary>
+    event Action<string>? Problem;
 }
 
 /// <summary>The microphone and camera, and what the other side sends.</summary>
@@ -107,6 +110,24 @@ public enum CallPhase {
     Ended,
 }
 
+/// <summary>What asking the homeserver for relay (TURN) servers came to: without one a call behind a strict network may not connect.</summary>
+public enum TurnState {
+    /// <summary>Not asked yet (the answer is on its way).</summary>
+    Unknown,
+
+    /// <summary>The homeserver gave relay servers.</summary>
+    Ok,
+
+    /// <summary>The homeserver offers none.</summary>
+    None,
+
+    /// <summary>The question itself failed.</summary>
+    Failed,
+}
+
+/// <summary>A failure that worked against the call: what was being done and what was said. None is dropped.</summary>
+public sealed record CallIssue(DateTimeOffset At, string Where, string Message);
+
 /// <summary>The call as the screen shows it (<c>CallState</c> of the TypeScript core).</summary>
 public sealed record CallInfo {
     public required string CallId { get; init; }
@@ -125,6 +146,13 @@ public sealed record CallInfo {
 
     /// <summary>The connection dropped and has not come back.</summary>
     public bool Poor { get; init; }
+
+    /// <summary>The newest failure of this call, and how many there have been (the same one repeating counts every time).</summary>
+    public CallIssue? LastIssue { get; init; }
+
+    public int Issues { get; init; }
+
+    public TurnState Turn { get; init; }
 }
 
 /// <summary>An event of the call kind, as the SDK's subscription delivers it.</summary>

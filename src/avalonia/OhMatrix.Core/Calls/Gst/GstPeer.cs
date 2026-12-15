@@ -39,12 +39,16 @@ public sealed class GstPeer : IPeer, IDisposable {
     private IntPtr audioQueue;
     private IntPtr videoSource;
     private IntPtr videoQueue;
+    private IntPtr bus;
     private volatile bool closed;
     private readonly object frameGate = new();
 
     public event Action<IceCandidate?>? Candidate;
 
     public event Action<PeerState>? Connection;
+
+    /// <summary>What the media could not do (a relay server refused, a stream that cannot be decoded): for the call to show.</summary>
+    public event Action<string>? Problem;
 
     public GstPeer(IReadOnlyList<IceServer> servers, GstSources? sources = null)
     {
@@ -138,7 +142,57 @@ public sealed class GstPeer : IPeer, IDisposable {
             UseMicrophone(microphone);
         if (video && cameraName != null)
             UseCamera(cameraName);
-        LibGst.gst_element_set_state(pipeline, LibGst.StatePlaying);
+        if (LibGst.gst_element_set_state(pipeline, LibGst.StatePlaying) == 0) {
+            // "failure": the pipeline cannot run at all (a device that is gone, an element that cannot start). Said now, since a
+            // call that goes on would have neither sound nor picture.
+            const string why = "the media pipeline could not start";
+            logger.Exception("GstPeer", new InvalidOperationException(why));
+            Problem?.Invoke(why);
+            return;
+        }
+
+        // What the pipeline says after it starts (a decoder that fails, a device that goes away) is read here: without it a call
+        // can show itself as connected and stay silent for ever.
+        bus = LibGst.gst_element_get_bus(pipeline);
+        if (bus != IntPtr.Zero)
+            // Its own reference: the watch may still be waiting on the bus when the peer is closed and lets its own go.
+            _ = Task.Run(() => Watch(LibGst.g_object_ref(bus)));
+    }
+
+    /// <summary>Reads the errors of the pipeline's bus until the peer is closed; each one is logged and shown on the call.</summary>
+    private unsafe void Watch(IntPtr got)
+    {
+        // Bits of the message types: end of stream, error.
+        const int messages = 1 | 2;
+        const ulong slice = 500 * 1_000_000UL;
+        try {
+            while (!closed) {
+                var message = LibGst.gst_bus_timed_pop_filtered(got, slice,
+                    messages);
+                if (message == IntPtr.Zero)
+                    continue;
+                try {
+                    LibGst.gst_message_parse_error(message, out var error,
+                        out var debug);
+                    if (debug != IntPtr.Zero)
+                        LibGst.g_free(debug);
+                    if (error == IntPtr.Zero)
+                        continue; // the end of a stream: the other side says so itself.
+                    var text =
+                        LibGst.Text(*(IntPtr*)((byte*)error + 8)) ??
+                        "the media pipeline failed";
+                    LibGst.g_error_free(error);
+                    logger.Exception("GstPeer",
+                        new InvalidOperationException(text));
+                    if (!closed)
+                        Problem?.Invoke(text);
+                } finally {
+                    LibGst.gst_message_unref(message);
+                }
+            }
+        } finally {
+            LibGst.g_object_unref(got);
+        }
     }
 
     private unsafe void AddServers()
@@ -165,7 +219,17 @@ public sealed class GstPeer : IPeer, IDisposable {
                     LibGst.g_value_init(ref result, LibGst.TypeBoolean);
                     LibGst.Emit(webrtc, "add-turn-server", &result,
                         LibGst.Str($"{scheme}://{credentials}{rest}"));
+                    // The element answers whether it took the server: a homeserver that offers one is no proof that the media
+                    // stack can use it, and a call that needs the relay would then fail without saying why.
+                    var taken = LibGst.g_value_get_boolean(ref result) != 0;
                     LibGst.g_value_unset(ref result);
+                    if (!taken) {
+                        var why = $"the relay server {scheme}://{rest} " +
+                                  "was refused";
+                        logger.Exception("GstPeer",
+                            new InvalidOperationException(why));
+                        Problem?.Invoke(why);
+                    }
                 }
             }
         }
@@ -226,7 +290,26 @@ public sealed class GstPeer : IPeer, IDisposable {
         TaskCompletionSource<SessionDescription?> done) {
         public string Key => key;
         public TaskCompletionSource<SessionDescription?> Done => done;
+        public IntPtr Promise;
+        public GCHandle Handle;
+        public readonly CancellationTokenSource Timer = new();
+
+        /// <summary>
+        /// Who settles the promise: 0 nobody yet, 1 the change function that GStreamer called, 2 the timeout that interrupted it.
+        /// The decision and what follows from it are made while <see cref="Gate"/> is held, and only the side that owns it frees the
+        /// promise and the handle, so neither frees what the other is still using.
+        /// </summary>
+        public int Owner;
+
+        /// <summary>Held while the promise is settled: a normal completion and a timeout cannot both act on it.</summary>
+        public readonly Lock Gate = new();
     }
+
+    /// <summary>
+    /// How long an operation of the element may take before it counts as failed. GStreamer answers in milliseconds; one that never
+    /// answers must not leave the call waiting at "calling" for ever.
+    /// </summary>
+    private static readonly TimeSpan AskTimeout = TimeSpan.FromSeconds(10);
 
     private unsafe Task<SessionDescription?> Ask(Action<IntPtr> emit,
         string key)
@@ -234,15 +317,57 @@ public sealed class GstPeer : IPeer, IDisposable {
         var done = new TaskCompletionSource<SessionDescription?>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var state = GCHandle.Alloc(new PromiseState(key, done));
+        var state = new PromiseState(key, done);
+        state.Handle = GCHandle.Alloc(state);
         var promise = LibGst.gst_promise_new_with_change_func(
             (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)
             &OnPromise,
-            GCHandle.ToIntPtr(state),
+            GCHandle.ToIntPtr(state.Handle),
             IntPtr.Zero
         );
+        state.Promise = promise;
+        if (promise == IntPtr.Zero) {
+            // No promise means no change function will ever come for this handle: it is freed here.
+            state.Timer.Cancel();
+            state.Handle.Free();
+            throw new InvalidOperationException(
+                "the element gave no promise");
+        }
+
+        _ = Expire(state);
         emit(promise);
         return done.Task;
+    }
+
+    /// <summary>
+    /// The time is out: the promise is interrupted, which runs its change function, where the promise and the handle are freed and the
+    /// waiting call is told; the element is not waited at any longer and nothing of it is leaked.
+    /// </summary>
+    private async Task Expire(PromiseState state)
+    {
+        try {
+            await Task.Delay(AskTimeout, state.Timer.Token);
+        } catch (OperationCanceledException) {
+            return;
+        }
+
+        if (state.Done.Task.IsCompleted)
+            return;
+        // The change function and the timeout decide here who owns the promise, and only the owner frees it. Holding the lock over
+        // the interrupt means a completion that is running at this moment has finished before the promise is freed, and the change
+        // function the interrupt itself runs sees that the timeout owns it and touches nothing of it.
+        lock (state.Gate) {
+            state.Timer.Cancel();
+            if (Interlocked.CompareExchange(ref state.Owner, 2, 0) != 0)
+                return;
+            LibGst.gst_promise_interrupt(state.Promise);
+            LibGst.gst_mini_object_unref(state.Promise);
+            state.Promise = IntPtr.Zero;
+            state.Handle.Free();
+        }
+
+        state.Done.TrySetException(new TimeoutException(
+            $"the peer gave no answer after {AskTimeout.TotalSeconds:0} s"));
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -250,38 +375,46 @@ public sealed class GstPeer : IPeer, IDisposable {
     {
         var handle = GCHandle.FromIntPtr(data);
         var state = (PromiseState)handle.Target!;
-        try {
-            SessionDescription? result = null;
-            var reply = LibGst.gst_promise_get_reply(promise);
-            if (state.Key.Length > 0 && reply != IntPtr.Zero) {
-                var value =
-                    LibGst.gst_structure_get_value(reply,
-                        LibGst.Utf8(state.Key));
-                if (value != IntPtr.Zero) {
-                    var description = LibGst.g_value_get_boxed(value);
-                    var type = *(int*)description;
-                    var text =
-                        LibGst.Text(
-                            LibGst.gst_sdp_message_as_text(
-                                *(IntPtr*)((byte*)description + 8)));
-                    if (text != null)
-                        result =
-                            new SessionDescription(
-                                type == Offer ? "offer" : "answer", text);
+        lock (state.Gate) {
+            state.Timer.Cancel();
+            // The timeout may have claimed this promise in between: what comes here then is its interrupt, and the timeout has freed
+            // the promise and the handle already, so nothing of it is used here.
+            if (Interlocked.CompareExchange(ref state.Owner, 1, 0) != 0)
+                return;
+            try {
+                SessionDescription? result = null;
+                var reply = LibGst.gst_promise_get_reply(promise);
+                if (state.Key.Length > 0 && reply != IntPtr.Zero) {
+                    var value =
+                        LibGst.gst_structure_get_value(reply,
+                            LibGst.Utf8(state.Key));
+                    if (value != IntPtr.Zero) {
+                        var description = LibGst.g_value_get_boxed(value);
+                        var type = *(int*)description;
+                        var text =
+                            LibGst.Text(
+                                LibGst.gst_sdp_message_as_text(
+                                    *(IntPtr*)((byte*)description + 8)));
+                        if (text != null)
+                            result =
+                                new SessionDescription(
+                                    type == Offer ? "offer" : "answer", text);
+                    }
                 }
-            }
 
-            LibGst.gst_mini_object_unref(promise);
-            if (state.Key.Length == 0 || result != null)
-                state.Done.TrySetResult(result);
-            else
-                state.Done.TrySetException(
-                    new InvalidOperationException(
-                        "the peer gave no description"));
-        } catch (Exception e) {
-            state.Done.TrySetException(e);
-        } finally {
-            handle.Free();
+                if (state.Key.Length == 0 || result != null)
+                    state.Done.TrySetResult(result);
+                else
+                    state.Done.TrySetException(
+                        new InvalidOperationException(
+                            "the peer gave no description"));
+            } catch (Exception e) {
+                state.Done.TrySetException(e);
+            } finally {
+                LibGst.gst_mini_object_unref(promise);
+                state.Promise = IntPtr.Zero;
+                handle.Free();
+            }
         }
     }
 
@@ -343,10 +476,12 @@ public sealed class GstPeer : IPeer, IDisposable {
 
     public Task AddIceCandidate(IceCandidate candidate)
     {
-        if (webrtc != IntPtr.Zero)
-            LibGst.Emit(webrtc, "add-ice-candidate",
-                LibGst.UInt((uint)(candidate.SdpMLineIndex ?? 0)),
-                LibGst.Str(candidate.Candidate));
+        // A candidate for a connection that is gone must not reach the element: its pointers are freed with the pipeline.
+        if (closed || webrtc == IntPtr.Zero)
+            return Task.CompletedTask;
+        LibGst.Emit(webrtc, "add-ice-candidate",
+            LibGst.UInt((uint)(candidate.SdpMLineIndex ?? 0)),
+            LibGst.Str(candidate.Candidate));
         return Task.CompletedTask;
     }
 
@@ -397,8 +532,8 @@ public sealed class GstPeer : IPeer, IDisposable {
         try {
             peer.Receive(pad);
         } catch (Exception e) {
-            // A stream that cannot be shown leaves the call as it is.
-            logger.Error("call stream: " + e.Message);
+            // A stream that cannot be shown leaves the call as it is; what it was is in the log.
+            logger.Unexpected("GstPeer", e);
         }
     }
 
@@ -423,9 +558,17 @@ public sealed class GstPeer : IPeer, IDisposable {
               + "appsink name=rv max-buffers=1 drop=true sync=false"
             : $"queue ! rtpopusdepay ! opusdec ! audioconvert ! audioresample ! {sources.AudioSink}";
         var bin =
-            LibGst.gst_parse_bin_from_description(LibGst.Utf8(chain), 1, out _);
-        if (bin == IntPtr.Zero)
+            LibGst.gst_parse_bin_from_description(LibGst.Utf8(chain), 1,
+                out _);
+        if (bin == IntPtr.Zero) {
+            // The depayloader or decoder of this kind of stream is not on the system: the call stays up with no sound (or no
+            // picture) of the other side, and says so rather than being silent about it.
+            var why = $"the incoming {media} cannot be decoded";
+            logger.Exception("GstPeer", new InvalidOperationException(why));
+            Problem?.Invoke(why);
             return;
+        }
+
         LibGst.gst_bin_add(pipeline, bin);
         LibGst.gst_element_sync_state_with_parent(bin);
         var sink = LibGst.gst_element_get_static_pad(bin, LibGst.Utf8("sink"));
@@ -504,6 +647,13 @@ public sealed class GstPeer : IPeer, IDisposable {
         if (pipeline == IntPtr.Zero)
             return;
         LibGst.gst_element_set_state(pipeline, LibGst.StateNull);
+        if (bus != IntPtr.Zero) {
+            // Ends the watch's wait at once; it lets its own reference go when it returns.
+            LibGst.gst_bus_set_flushing(bus, 1);
+            LibGst.g_object_unref(bus);
+            bus = IntPtr.Zero;
+        }
+
         lock (frameGate) {
             if (remoteVideo != IntPtr.Zero)
                 LibGst.g_object_unref(remoteVideo);

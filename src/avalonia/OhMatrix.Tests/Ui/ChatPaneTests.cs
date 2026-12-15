@@ -411,6 +411,7 @@ public partial class ChatPaneTests {
             private bool local, remote;
             public event Action<OhMatrix.Core.Calls.IceCandidate?>? Candidate;
             public event Action<OhMatrix.Core.Calls.PeerState>? Connection;
+            public event Action<string>? Problem;
 
             public Task<OhMatrix.Core.Calls.SessionDescription> CreateOffer() =>
                 Task.FromResult(
