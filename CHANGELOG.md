@@ -4,6 +4,10 @@ All notable changes to OhMatrix are written here, newest first. The text of a ve
 takes the section whose heading is `## [x.y.z]`; a version with no section gets the notes GitHub generates from the commits).
 A version lists what changed since the version before it.
 
+## [1.5.0] - 2026.12.16
+
+Improve error handling for audio and video calls.
+
 ## [1.4.4] - 2026.12.15
 
 - Fix inconsistent font weight in mixed non-English and English text.
