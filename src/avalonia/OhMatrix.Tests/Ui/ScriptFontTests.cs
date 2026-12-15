@@ -312,58 +312,77 @@ public class ScriptFontTests {
         return recorder.Runs.Select(r => (r.Text, r.Family)).ToList();
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void The_text_of_the_interface_is_handed_over_piece_by_piece()
     {
+        var (wide, narrow) = Installed();
+        if (wide.Count < 1 || narrow.Count < 1)
+            Assert.Skip("A font without Chinese letters is needed.");
+        var latin = Fonts.Chosen(narrow[0])!;
+        var han = Fonts.Chosen(wide[0])!;
         try {
             Fonts.Use(new Preferences {
-                EnglishFont = "Latin",
-                OtherFont = "Han"
+                EnglishFont = latin,
+                OtherFont = han
             });
             Assert.Equal(
-                [("Hello ", "Latin"), ("中文 ", "Han"), ("world", "Latin")],
+                [("Hello ", latin), ("中文 ", han), ("world", latin)],
                 Pieces("Hello 中文 world", Fonts.System));
-            Assert.Equal([("Привет", "Han")],
-                Pieces("Привет", Fonts.System));
-            Assert.Equal([("only latin", "Latin")],
+            // A script that the font of the other languages has not is given
+            // to the fonts behind it in its chain.
+            var word = Pieces("Привет", Fonts.System).Single();
+            Assert.True(Has(word.Family, 'П'),
+                $"{word.Family} does not draw the letters");
+            Assert.NotEqual(latin, word.Family);
+            Assert.Equal([("only latin", latin)],
                 Pieces("only latin", Fonts.System));
         } finally {
             Fonts.Use(new Preferences());
         }
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void
         The_other_font_comes_first_though_the_english_font_has_the_letter()
     {
         // Both of them could draw the Chinese; the other font is the one
         // chosen for it, so it is the one that draws it.
+        var (wide, _) = Installed();
+        if (wide.Count < 2)
+            Assert.Skip("Two fonts with Chinese letters are needed.");
+        var one = Fonts.Chosen(wide[0])!;
+        var two = Fonts.Chosen(wide[1])!;
         try {
             Fonts.Use(new Preferences {
-                EnglishFont = "Wide",
-                OtherFont = "Han"
+                EnglishFont = one,
+                OtherFont = two
             });
             var pieces = Pieces("abc 汉字 def", Fonts.System);
-            Assert.Equal("Wide", pieces[0].Family);
-            Assert.Equal("Han", pieces[1].Family);
-            Assert.Equal("Wide", pieces[2].Family);
+            Assert.Equal(one, pieces[0].Family);
+            Assert.Equal(two, pieces[1].Family);
+            Assert.Equal(one, pieces[2].Family);
         } finally {
             Fonts.Use(new Preferences());
         }
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void The_general_font_stands_behind_both_when_they_are_not_chosen()
     {
+        var (wide, narrow) = Installed();
+        if (wide.Count < 1 || narrow.Count < 1)
+            Assert.Skip("A font without Chinese letters is needed.");
+        var general = Fonts.Chosen(narrow[0])!;
+        var han = Fonts.Chosen(wide[0])!;
         try {
             Fonts.Use(new Preferences {
-                Font = "General",
-                OtherFont = "Han"
+                Font = general,
+                OtherFont = han
             });
             var pieces = Pieces("abc 汉字 def", Fonts.System);
-            Assert.Equal("General", pieces[0].Family);
-            Assert.Equal("Han", pieces[1].Family);
-            Assert.Equal(["Han", "General"],
+            Assert.Equal(general, pieces[0].Family);
+            Assert.Equal(han, pieces[1].Family);
+            Assert.Equal([han, general],
                 Fonts.Other.FamilyNames.Take(2));
         } finally {
             Fonts.Use(new Preferences());
@@ -387,17 +406,22 @@ public class ScriptFontTests {
         }
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void A_family_from_before_a_change_is_drawn_with_the_fonts_of_now()
     {
+        var (wide, narrow) = Installed();
+        if (wide.Count < 1 || narrow.Count < 1)
+            Assert.Skip("A font without Chinese letters is needed.");
+        var latin = Fonts.Chosen(narrow[0])!;
+        var han = Fonts.Chosen(wide[0])!;
         try {
             Fonts.Use(new Preferences());
             var old = Fonts.System;
             Fonts.Use(new Preferences {
-                EnglishFont = "Latin",
-                OtherFont = "Han"
+                EnglishFont = latin,
+                OtherFont = han
             });
-            Assert.Equal([("Hi ", "Latin"), ("中", "Han")],
+            Assert.Equal([("Hi ", latin), ("中", han)],
                 Pieces("Hi 中", old));
         } finally {
             Fonts.Use(new Preferences());
@@ -431,15 +455,20 @@ public class ScriptFontTests {
         }
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void The_formatter_goes_on_from_where_the_text_is_asked_for()
     {
         // A line that starts in the middle of the text, as the second line
         // of a wrapped text does, is cut as the rest of the text is.
+        var (wide, narrow) = Installed();
+        if (wide.Count < 1 || narrow.Count < 1)
+            Assert.Skip("A font without Chinese letters is needed.");
+        var latin = Fonts.Chosen(narrow[0])!;
+        var han = Fonts.Chosen(wide[0])!;
         try {
             Fonts.Use(new Preferences {
-                EnglishFont = "Latin",
-                OtherFont = "Han"
+                EnglishFont = latin,
+                OtherFont = han
             });
             var recorder = new Recorder();
             var formatter = new ScriptTextFormatter(recorder);
@@ -447,7 +476,7 @@ public class ScriptFontTests {
                 new Typeface(Fonts.System), 14);
             formatter.FormatLine(new Whole("abc 汉字 def", properties), 4, 100,
                 null!);
-            Assert.Equal([("汉字 ", "Han"), ("def", "Latin")],
+            Assert.Equal([("汉字 ", han), ("def", latin)],
                 recorder.Runs.Select(r => (r.Text, r.Family)));
         } finally {
             Fonts.Use(new Preferences());
@@ -512,13 +541,18 @@ public class ScriptFontTests {
         Assert.Equal(FontWeight.Bold, Fonts.Drawn(FontWeight.Black));
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void A_piece_has_both_its_font_and_its_weight()
     {
+        var (wide, narrow) = Installed();
+        if (wide.Count < 1 || narrow.Count < 1)
+            Assert.Skip("A font without Chinese letters is needed.");
+        var latin = Fonts.Chosen(narrow[0])!;
+        var han = Fonts.Chosen(wide[0])!;
         try {
             Fonts.Use(new Preferences {
-                EnglishFont = "Latin",
-                OtherFont = "Han",
+                EnglishFont = latin,
+                OtherFont = han,
                 BoldWeight = 900
             });
             var recorder = new Recorder();
@@ -530,9 +564,9 @@ public class ScriptFontTests {
                 null!);
             Assert.Equal(
                 [
-                    ("a ", "Latin", (FontWeight)900),
-                    ("中 ", "Han", (FontWeight)900),
-                    ("b", "Latin", (FontWeight)900)
+                    ("a ", latin, (FontWeight)900),
+                    ("中 ", han, (FontWeight)900),
+                    ("b", latin, (FontWeight)900)
                 ],
                 recorder.Runs.Select(r => (r.Text, r.Family, r.Weight)));
         } finally {
@@ -875,6 +909,97 @@ public class ScriptFontTests {
             // other font, and the Latin letters by the English font, which
             // is the general font too.
             Assert.All(letters, l => Assert.Equal(Drawn(wide[0]), l.Font));
+        } finally {
+            Fonts.Use(new Preferences());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void A_non_latin_piece_is_drawn_by_its_chain_wherever_it_is()
+    {
+        var (wide, narrow) = Installed();
+        if (wide.Count < 2 || narrow.Count < 1)
+            Assert.Skip("Two fonts with Chinese letters are needed.");
+        // The English font has the Chinese too, and the font of the other
+        // scripts has not. The piece is drawn by the general font whether the
+        // text starts with it or it follows the English words: the text
+        // shaping is not left to pick the font of the fallback, which it does
+        // with the face of the English piece on one side of the layout.
+        var block = new TextBlock {
+            FontSize = 18
+        };
+        var window = Open(block);
+        try {
+            // The font of the other scripts is also a name that no font
+            // has, as a font that was chosen on another machine is.
+            foreach (var other in new[] {
+                         narrow[0], "OhMatrix No Such Font"
+                     })
+            foreach (var text in new[] {
+                         "中文 Matrix", "Matrix 中文", "中文", "中文\nMatrix",
+                         "Matrix\n中文"
+                     }) {
+                Fonts.Use(new Preferences {
+                    Font = wide[1],
+                    EnglishFont = wide[0],
+                    OtherFont = other
+                });
+                block.Text = text;
+                window.UpdateLayout();
+                AssertDrawn(block.TextLayout, wide[0], wide[1],
+                    "Matrix", "中文");
+            }
+        } finally {
+            Fonts.Use(new Preferences());
+            window.Close();
+        }
+    }
+
+    // The installed font that draws the letter, if one does.
+    private static string? A_font_with(char letter)
+    {
+        return Fonts.Installed()
+            .FirstOrDefault(n => !n.Contains(',') && Has(n, letter));
+    }
+
+    [AvaloniaTheory]
+    // Cyrillic, Arabic and Devanagari: the letters that are not Latin are
+    // drawn by the font of their own chain, not only the Chinese ones.
+    [InlineData('П', "Привет")]
+    [InlineData('م', "مرحبا")]
+    [InlineData('ह', "हिन्दी")]
+    public void A_letter_that_is_not_latin_is_drawn_by_the_font_of_its_chain(
+        char letter, string word)
+    {
+        var (wide, narrow) = Installed();
+        var other = A_font_with(letter);
+        if (other == null || wide.Count < 1 || narrow.Count == 0)
+            Assert.Skip("A font that draws the letters is needed.");
+        // The font of the other scripts is one that cannot draw the word,
+        // and the general font can: the piece goes to the general one.
+        var block = new TextBlock {
+            FontSize = 18
+        };
+        var window = Open(block);
+        try {
+            Fonts.Use(new Preferences {
+                Font = other,
+                EnglishFont = narrow[0],
+                OtherFont = narrow[0]
+            });
+            foreach (var text in new[] {
+                         word + " Matrix", "Matrix " + word, word
+                     }) {
+                block.Text = text;
+                window.UpdateLayout();
+                var letters = Letters(block.TextLayout)
+                    .Where(l => l.Letter == letter)
+                    .ToList();
+                Assert.NotEmpty(letters);
+                Assert.All(letters, l =>
+                    Assert.Equal(Drawn(other), l.Font));
+            }
         } finally {
             Fonts.Use(new Preferences());
             window.Close();

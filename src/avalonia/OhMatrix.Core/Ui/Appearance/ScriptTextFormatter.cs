@@ -71,11 +71,15 @@ public sealed class ScriptTextFormatter : TextFormatter {
     // The text as the formatter asks for it: a run of the interface's text
     // is given only up to the end of its first piece, and the next run asked
     // for starts there. Every run has the weight that is chosen for the kind
-    // of weight it asks for. The properties of the pieces are made once for
-    // the properties they come from, as a text asks for many pieces with
-    // the same ones, and each set costs a lookup of its typeface.
+    // of weight it asks for, and the font of its letters that has them (see
+    // Fonts.Family). The properties of the pieces are made once for the
+    // properties they come from and their family, as a text asks for many
+    // pieces with the same ones, and each set costs a lookup of its
+    // typeface.
     private sealed class Source(ITextSource source) : ITextSource {
         private TextRunProperties? seen;
+        private int englishAt = -1;
+        private int otherAt = -1;
         private PieceProperties? english;
         private PieceProperties? other;
 
@@ -89,22 +93,35 @@ public sealed class ScriptTextFormatter : TextFormatter {
             var weight = Fonts.Drawn(face.Weight);
             if (!ReferenceEquals(seen, properties)) {
                 seen = properties;
+                englishAt = otherAt = -1;
                 english = other = null;
             }
 
             // The text with a font of its own has the one variant: its weight.
-            if (!Fonts.IsUi(face.FontFamily))
-                return weight == face.Weight
-                    ? run
-                    : new TextCharacters(chars.Text,
-                        english ??= new PieceProperties(properties,
-                            face.FontFamily, weight));
+            if (!Fonts.IsUi(face.FontFamily)) {
+                if (weight == face.Weight)
+                    return run;
+                var one = english ??= new PieceProperties(properties,
+                    face.FontFamily, weight);
+                return new TextCharacters(chars.Text, one);
+            }
+
             var (length, isEnglish) = Fonts.Piece(chars.Text.Span);
-            var piece = isEnglish
-                ? english ??= new PieceProperties(properties, Fonts.English,
-                    weight)
-                : other ??= new PieceProperties(properties, Fonts.Other,
-                    weight);
+            var family = Fonts.Family(chars.Text.Span[..length], isEnglish,
+                out var at);
+            PieceProperties piece;
+            if (isEnglish) {
+                if (english == null || englishAt != at)
+                    english = new PieceProperties(properties, family, weight);
+                englishAt = at;
+                piece = english;
+            } else {
+                if (other == null || otherAt != at)
+                    other = new PieceProperties(properties, family, weight);
+                otherAt = at;
+                piece = other;
+            }
+
             return new TextCharacters(chars.Text[..length], piece);
         }
     }

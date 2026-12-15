@@ -43,6 +43,19 @@ public static class Fonts {
     private static FontWeight normalWeight = FontWeight.Normal;
     private static FontWeight boldWeight = FontWeight.Bold;
 
+    // The families of the two fonts of the interface as a chain, one name at
+    // a time, and the chain from each name to its end, for the formatter to
+    // pick the first that has the letters of a piece (see Family).
+    private static string[] englishNames = Stack.Split(", ");
+    private static string[] otherNames = Stack.Split(", ");
+    private static FontFamily[] englishFamilies = Families(Stack);
+    private static FontFamily[] otherFamilies = Families(Stack);
+
+    // The letters each family has, as it was asked once: a font does not
+    // gain or lose a letter while the app runs.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        (string Family, int Letter), bool> covered = [];
+
     /// <summary>
     /// The font of the interface, and of every text that is given none. It is the English font, the font of the other scripts, the general
     /// font and the system's stack, and it ends in a name that marks it. The formatter of the text (<see cref="ScriptTextFormatter"/>) draws a
@@ -57,7 +70,9 @@ public static class Fonts {
 
     /// <summary>
     /// The font of the letters that are not Latin: the font for the other languages, then the general one, then the system's stack. It is used
-    /// whatever the language of the interface, and before the English font even where the English font has the letter too.
+    /// whatever the language of the interface, and before the English font even where the English font has the letter too. <see cref="Family"/>
+    /// takes the first of its families whose font has the letters of a piece, so a font that has none of the letters of a language gives them to
+    /// the one behind it, not to the font of another piece of the text.
     /// </summary>
     public static FontFamily Other { get; private set; } = new(Stack);
 
@@ -145,6 +160,10 @@ public static class Fonts {
             normalWeight = normal;
             boldWeight = bold;
             Version++;
+            englishNames = english.Split(", ");
+            otherNames = other.Split(", ");
+            englishFamilies = Families(english);
+            otherFamilies = Families(other);
             English = new FontFamily(english);
             Other = new FontFamily(other);
             System = new FontFamily(
@@ -214,6 +233,84 @@ public static class Fonts {
         return names.Count > 1 &&
                names[names.Count - 1]
                    .StartsWith(UiMarker, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The family of the interface's font that draws a piece of the text: the first family of the English font (or of the font of the other
+    /// scripts), in the order they are chosen, whose font has every letter of the piece, and the families after it, so that a letter no font of
+    /// the piece has is given to the fonts behind. A piece without a letter keeps the first family. The families of a chain are not left to the
+    /// text shaping to walk: Skia gives a run whose family cannot draw a letter to the font of the fallback rather than to the next family of
+    /// the chain, and gives another piece of the same text the next family, so the very same letter is drawn in two fonts.
+    /// </summary>
+    internal static FontFamily Family(ReadOnlySpan<char> text, bool english,
+        out int at)
+    {
+        var names = english ? englishNames : otherNames;
+        var families = english ? englishFamilies : otherFamilies;
+        for (at = 0; at < names.Length; at++)
+            if (Covers(names[at], text))
+                return families[at];
+        at = 0;
+        return families[0];
+    }
+
+    // Whether the font of a family has every letter of the text. What is not
+    // a letter is left to the font that draws the letters around it, and a
+    // text without a letter is not told away from the first family, since
+    // the fallbacks of the app draw the emoji and the signs.
+    private static bool Covers(string family, ReadOnlySpan<char> text)
+    {
+        var letters = false;
+        for (var at = 0; at < text.Length;) {
+            Rune.DecodeFromUtf16(text[at..], out var rune, out var used);
+            at += used;
+            if (!Rune.IsLetter(rune))
+                continue;
+            letters = true;
+            if (!Has(family, rune.Value))
+                return false;
+        }
+
+        return letters;
+    }
+
+    // Whether the font of a family has the letter, asked of the font manager
+    // once for each pair, since the formatter asks it for every run. The
+    // manager answers a name that no font has with the default font, so the
+    // answer counts only when it is the font of the family that was asked.
+    // Where there is no font manager (nothing is drawn) every font has it.
+    private static bool Has(string family, int letter)
+    {
+        if (covered.TryGetValue((family, letter), out var known))
+            return known;
+        // With no app there is no font manager to ask, and nothing is drawn:
+        // the answer is not kept, since the manager comes with the app.
+        if (Application.Current == null)
+            return true;
+        var manager = FontManager.Current;
+        var has = manager.TryGetGlyphTypeface(new Typeface(family),
+                      out var glyphs) && glyphs.FamilyName == family &&
+                  glyphs.CharacterToGlyphMap.TryGetGlyph(letter, out _);
+        covered[(family, letter)] = has;
+        return has;
+    }
+
+    // The family of each name of a chain, to the end of the chain: the font
+    // of a piece and the fonts behind it, made once.
+    private static FontFamily[] Families(string chain)
+    {
+        return [.. Suffixes(chain).Select(f => new FontFamily(f))];
+    }
+
+    // The chain from each of its names to its end.
+    private static string[] Suffixes(string chain)
+    {
+        var names = chain.Split(", ");
+        var suffixes = new string[names.Length];
+        suffixes[names.Length - 1] = names[names.Length - 1];
+        for (var i = names.Length - 2; i >= 0; i--)
+            suffixes[i] = names[i] + ", " + suffixes[i + 1];
+        return suffixes;
     }
 
     /// <summary>
