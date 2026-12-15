@@ -205,17 +205,6 @@ function TopBar({
           </Text>
         </Link>
 
-        {wide && (
-          <View style={styles.navLinks}>
-            <Link href="#platforms" style={[styles.navLink, { color: c.muted }]}>
-              <Words text={t.nav.platforms} lang={language} />
-            </Link>
-            <Link href="#features" style={[styles.navLink, { color: c.muted }]}>
-              <Words text={t.nav.features} lang={language} />
-            </Link>
-          </View>
-        )}
-
         <View style={styles.navRight}>
           <View style={styles.languageAnchor}>
             <Pressable
@@ -306,8 +295,6 @@ const styles = StyleSheet.create({
   brand: { display: "flex", flexDirection: "row", alignItems: "center", gap: 9, flexShrink: 0 },
   brandMark: { width: 26, height: 26 },
   brandName: { fontSize: 17, fontWeight: "700", letterSpacing: -0.2 },
-  navLinks: { flexDirection: "row", alignItems: "center", gap: 22 },
-  navLink: { fontSize: 15, fontWeight: "500" },
   navRight: { flexDirection: "row", alignItems: "center", gap: 5, marginLeft: "auto" },
   languageAnchor: { position: "relative", zIndex: 60 },
   iconButton: {
