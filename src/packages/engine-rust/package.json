@@ -17,7 +17,7 @@
     "uniffi-bindgen-react-native": "0.31.0-6"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "vitest": "^5.1.2"
   },
   "peerDependencies": {
