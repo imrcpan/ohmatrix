@@ -579,6 +579,18 @@ export interface CallState {
   remote?: CallStream;
   /** My own camera, for the small picture, once there is one. */
   local?: CallStream;
+  /**
+   * The last failure that worked against the call: what was being done and what it said. Kept for the log and the screen, so that a call
+   * that is not what it should be can be looked at instead of guessed. Absent when nothing has failed.
+   */
+  lastIssue?: { at: number; where: string; message: string };
+  /** How many failures there were, of every kind: it goes up, never down. */
+  issues?: number;
+  /**
+   * What the homeserver said of its TURN servers: not asked yet ("unknown"), it gave some ("ok"), it has none ("none"), or it could not be
+   * asked ("failed"). Without a relay server a call between two networks that cannot meet directly may not connect.
+   */
+  turn?: "unknown" | "ok" | "none" | "failed";
 }
 
 /** A microphone or a camera the call can use. */

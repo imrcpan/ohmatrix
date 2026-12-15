@@ -256,6 +256,20 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
         >
           {status}
         </Text>
+        {!live && call.phase !== "ended" && (call.turn === "none" || call.turn === "failed") && (
+          // The homeserver has no TURN servers, or could not be asked for them: a call across two networks may not get through, and
+          // the person is told before it fails rather than after.
+          <Text style={{ maxWidth: 300, fontSize: 12, lineHeight: 16, fontWeight: "600", fontFamily, color: "#FFB224", textAlign: "center" }}>
+            {t(call.turn === "none" ? "call.relay.none" : "call.relay.failed")}
+          </Text>
+        )}
+        {call.lastIssue && (
+          // What was being done when something failed, and how often: the same lines are in the log, and the state keeps them for a report.
+          // Kept on the screen after the call has ended, since that is when it is looked at.
+          <Text style={{ maxWidth: 300, fontSize: 12, lineHeight: 16, fontFamily, color: "rgba(255,178,36,0.8)", textAlign: "center" }}>
+            {t("call.issue", { where: call.lastIssue.where, message: call.lastIssue.message, n: call.issues ?? 0 })}
+          </Text>
+        )}
         {call.videoNotice && live && (
           // The picture is not coming and something is being done about it (or nothing can be): said, so that a black picture is not waited at.
           <View
