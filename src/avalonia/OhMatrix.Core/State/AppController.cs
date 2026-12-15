@@ -574,6 +574,17 @@ public sealed class AppController(
     private async Task Receive(Calls.CallEvent e)
     {
         try {
+            if (e.Type == "m.call.invite") {
+                var details = rooms == null
+                    ? null
+                    : await rooms.Details(e.RoomId);
+                var other = details?.Members.Where(m =>
+                    m.UserId != Store.Value.UserId).ToList() ?? [];
+                if (details?.IsDirect != true || other.Count != 1 ||
+                    other[0].UserId != e.Sender)
+                    return;
+            }
+
             await Signalling().Receive(e);
         } catch (Exception ex) {
             // Nothing of a call event may reach the engine's thread or a sync: it is said here, with its stack.
