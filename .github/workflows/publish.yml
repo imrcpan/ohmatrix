@@ -172,8 +172,9 @@ jobs:
   mac_x86_64:
     needs: check
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.mac_x86_64 }}
-    # The runner is Apple silicon; the Intel app is a cross build there (the script checks that the program inside is for the CPU asked for).
-    runs-on: macos-latest
+    # No Intel Mac is used: this is an Apple silicon runner, and the Intel app is a cross build here (the script checks that the
+    # program inside is for the CPU asked for). `macos-latest` may be either image, so the Apple silicon one is named.
+    runs-on: macos-15
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -197,7 +198,8 @@ jobs:
   mac_aarch64:
     needs: check
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.mac_aarch64 }}
-    runs-on: macos-latest
+    # Apple silicon, as the Intel job is: neither build needs a Mac of the CPU it builds for.
+    runs-on: macos-15
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
