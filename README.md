@@ -10,6 +10,8 @@
 
 ![](screenshots/mobile_home_combined.jpg)
 
+![](screenshots/mobile_theme_combined.jpg)
+
 ## Platform Support
 
 - **Web**: Ready to use (landscape & portrait supported)
