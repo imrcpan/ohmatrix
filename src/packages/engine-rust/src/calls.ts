@@ -38,6 +38,7 @@ export class RustCalls implements CallsApi {
   private last: CallState | null = null;
   private sub: SdkTask | null = null;
   private client: SdkClient | null = null;
+  private clientGeneration = 0;
   private readonly signalling: CallSignalling;
   /** Who the people of a call are: filled in when a call starts or comes in. */
   private readonly names = new Map<string, { name: string; avatar?: string }>();
@@ -80,23 +81,29 @@ export class RustCalls implements CallsApi {
 
   /** Start listening for call events once the client is there. */
   attach(client: SdkClient): void {
+    this.clientGeneration += 1;
     this.client = client;
+    this.names.clear();
     this.sub?.cancel();
     this.sub = client.onCallEvents?.((e) => void this.onEvent(e)) ?? null;
   }
 
   detach(): void {
-    // The account is going away: the call is ended here without a word to the room, so no device keeps capturing behind a screen
-    // that is gone.
+    // Invalidate profile work before abandoning the call or cancelling the account listener.
+    this.clientGeneration += 1;
+    this.client = null;
+    this.names.clear();
     this.signalling.abandon();
     this.sub?.cancel();
     this.sub = null;
-    this.client = null;
     this.last = null;
     this.listeners.forEach((cb) => cb(null));
   }
 
   private async onEvent(e: RawCallEvent): Promise<void> {
+    const client = this.client;
+    const clientGeneration = this.clientGeneration;
+    if (!client) return;
     let content: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(e.contentJson);
@@ -108,11 +115,22 @@ export class RustCalls implements CallsApi {
       return;
     }
     const event: CallEvent = { roomId: e.roomId, type: e.type, sender: e.sender, eventId: e.eventId, ageMs: e.ageMs, content };
-    // Who is calling is looked up while the event is handled, not before it: a slow lookup must not let a hangup that comes after
-    // the invitation be handled first (the call it belongs to does not exist yet then, and the invitation rings afterwards).
-    if (e.type === "m.call.invite" && e.sender !== this.client?.userId())
+    if (e.type === "m.call.invite" && e.sender !== client.userId()) {
+      let roomPeer: string | undefined;
+      try {
+        roomPeer = await this.directUser(e.roomId);
+      } catch (err) {
+        console.log("call: the invite room could not be checked:", e.roomId, err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (this.client !== client || this.clientGeneration !== clientGeneration) return;
+      if (roomPeer !== e.sender) {
+        console.log("call: ignored an invitation outside its direct room:", e.roomId, e.sender);
+        return;
+      }
       void this.profileOf(e.sender)
         .then((who) => {
+          if (this.client !== client || this.clientGeneration !== clientGeneration) return;
           this.names.set(e.sender, who);
           if (this.signalling.current?.peer === e.sender) void this.show(this.signalling.current);
         })
@@ -120,6 +138,8 @@ export class RustCalls implements CallsApi {
           // The id is shown instead of the name, and the reason is in the log: nobody is kept from ringing for a name.
           console.log("call: the name of the caller is not known:", e.sender, err instanceof Error ? err.message : String(err));
         });
+    }
+    if (this.client !== client || this.clientGeneration !== clientGeneration) return;
     // The subscription does not wait for this: a rejection must be said here, not become an unhandled one.
     await this.signalling.receive(event).catch((err) => {
       console.log("call: an event that could not be handled:", e.type, e.eventId, err instanceof Error ? `${err.name}: ${err.message}` : String(err));
@@ -160,19 +180,23 @@ export class RustCalls implements CallsApi {
       this.listeners.forEach((cb) => cb(null));
       return;
     }
-    // The account is gone: a name that arrives late must not put the call back on a screen that was cleared when it was detached.
-    if (!this.client) return;
+    // An older account or client may finish its profile request after detach and attach.
+    const client = this.client;
+    if (!client) return;
+    const clientGeneration = this.clientGeneration;
     let who = this.names.get(info.peer);
     if (!who) {
       who = await this.profileOf(info.peer).catch((err) => {
         console.log("call: the name of the other person is not known:", info.peer, err instanceof Error ? err.message : String(err));
         return { name: info.peer };
       });
+      if (this.client !== client || this.clientGeneration !== clientGeneration) return;
       this.names.set(info.peer, who);
     }
-    if (!this.client) return;
+    if (this.client !== client || this.clientGeneration !== clientGeneration) return;
     // A change that came while the name was being looked up is the newer one: this is what the call is now.
-    const now = this.signalling.current ?? info;
+    const now = this.signalling.current;
+    if (!now || now.callId !== info.callId) return;
     const streams = now.phase === "ended" ? {} : (this.platform?.streams() ?? {});
     const state: CallState = {
       id: now.callId,
