@@ -21,9 +21,10 @@ const stream = (...tracks: (RtcTrack & { stopped: boolean })[]): RtcStream => ({
   getVideoTracks: () => tracks.filter((t) => t.kind === "video"),
 });
 
-function lib() {
+function lib(gate?: Promise<void>) {
   const peers: (RtcPeer & { listeners: Record<string, ((e: never) => void)[]>; added: RtcTrack[]; closed: boolean; state: string; config: unknown })[] = [];
   const asked: { audio: unknown; video: unknown }[] = [];
+  const streams: (RtcStream & { getTracks(): (RtcTrack & { stopped: boolean })[] })[] = [];
   let refuse = false;
   const l: RtcLib = {
     RTCPeerConnection: class {
@@ -65,12 +66,15 @@ function lib() {
     mediaDevices: {
       getUserMedia: async (c) => {
         asked.push(c);
+        if (gate) await gate;
         if (refuse) throw new Error("NotAllowedError");
-        return c.video ? stream(track("audio"), track("video")) : stream(track("audio"));
+        const s = c.video ? stream(track("audio"), track("video")) : stream(track("audio"));
+        streams.push(s as never);
+        return s;
       },
     },
   };
-  return { l, peers, asked, refuse: () => (refuse = true) };
+  return { l, peers, asked, streams, refuse: () => (refuse = true) };
 }
 
 describe("the phone's WebRTC for calls", () => {
@@ -133,6 +137,28 @@ describe("the phone's WebRTC for calls", () => {
       () => "id",
     );
     await expect(p.media.start(p.newPeer([]), false)).rejects.toThrow("NotAllowedError");
+  });
+
+  it("stops the devices that are granted after the call was stopped, and puts none on the connection", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const h = lib(gate);
+    const p = webrtcCalls(
+      () => h.l,
+      () => "id",
+    );
+    const peer = p.newPeer([]);
+    const starting = p.media.start(peer, true);
+    // Hung up while the system was asking the person: the answer comes to a call that is over.
+    p.media.stop();
+    release();
+    await expect(starting).rejects.toThrow("the call was stopped while the devices were starting");
+    expect(h.streams).toHaveLength(1);
+    expect(h.streams[0]!.getTracks().every((t) => t.stopped)).toBe(true);
+    expect(h.peers[0]!.added).toEqual([]);
+    expect(p.streams()).toEqual({});
   });
 
   it("mutes by turning the tracks off, not stopping them, and lets everything go at the end", async () => {

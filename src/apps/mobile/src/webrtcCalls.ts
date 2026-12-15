@@ -124,6 +124,8 @@ export function webrtcCalls(load: () => RtcLib, newId: () => string, audio?: Cal
   let lib: RtcLib | null = null;
   const rtc = () => (lib ??= load());
   let local: RtcStream | null = null;
+  // How many times the devices were stopped: a start that comes back after that stops its own stream.
+  let generation = 0;
   let remote: RtcStream | null = null;
   let onSpeaker = false;
   // The engine's: told whenever the streams change (the other side's picture arrives, the camera goes off), so the screen shows it.
@@ -227,11 +229,18 @@ export function webrtcCalls(load: () => RtcLib, newId: () => string, audio?: Cal
     },
     media: {
       async start(peer, video) {
+        // The devices may be granted after the call was hung up: what comes then is stopped at once, not left capturing behind a
+        // screen that is gone (getUserMedia cannot be cancelled).
+        const asked = generation;
         // Asked for here: the system asks the person the first time, and a refusal rejects (the call ends as "no media").
         const stream = await rtc().mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           video: video ? { facingMode: "user", width: 640, height: 480, frameRate: 24 } : false,
         });
+        if (asked !== generation) {
+          for (const t of stream.getTracks()) t.stop();
+          throw new Error("the call was stopped while the devices were starting");
+        }
         local = stream;
         trace(
           "media started:",
@@ -255,6 +264,7 @@ export function webrtcCalls(load: () => RtcLib, newId: () => string, audio?: Cal
       },
       streamId: () => local?.id,
       stop() {
+        generation += 1;
         for (const t of local?.getTracks() ?? []) t.stop();
         audio?.stop();
         local = null;
