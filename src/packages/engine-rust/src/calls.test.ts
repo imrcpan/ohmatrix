@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CallState } from "@ohmatrix/core";
 import { RustCalls, type CallPlatform } from "./calls.js";
 import type { IceCandidate, Peer, SessionDescription } from "./callSignalling.js";
+import type { Fetch } from "./devices.js";
 import type { RawCallEvent, SdkClient } from "./sdk.js";
 
 class Peer1 implements Peer {
@@ -19,7 +20,16 @@ class Peer1 implements Peer {
   onConnection() {}
 }
 
-function setup(opts: { supported?: boolean; members?: { userId: string; membership: string }[] } = {}) {
+function setup(
+  opts: {
+    supported?: boolean;
+    members?: { userId: string; membership: string }[];
+    /** What the homeserver does when asked for its TURN servers. */
+    turn?: "ok" | "none" | "http" | "hang";
+    /** Holds the name lookup, as a slow homeserver does. */
+    profileGate?: Promise<void>;
+  } = {},
+) {
   const sent: { room: string; type: string; content: Record<string, unknown> }[] = [];
   let push: (e: RawCallEvent) => void = () => {};
   const media = { start: async () => {}, setMuted() {}, setCameraOff() {}, stop() {} };
@@ -41,10 +51,25 @@ function setup(opts: { supported?: boolean; members?: { userId: string; membersh
     room: (id: string) => ({ sendRaw: async (type: string, content: string) => void sent.push({ room: id, type, content: JSON.parse(content) }) }),
     ...(opts.supported === false ? {} : { onCallEvents: (cb: (e: RawCallEvent) => void) => ((push = cb), { cancel: () => (push = () => {}) }) }),
   } as unknown as SdkClient;
+  const fetch: Fetch = async (_url, init) => {
+    const kind = opts.turn ?? "ok";
+    if (kind === "hang") {
+      // A homeserver that holds the request open until the caller gives up.
+      return await new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    }
+    if (kind === "none") return { ok: true, status: 200, json: async () => ({}) };
+    if (kind === "http") return { ok: false, status: 403, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => ({ uris: ["turn:t:3478"], username: "u", password: "p" }) };
+  };
   const calls = new RustCalls(
     platform,
-    () => async () => ({ ok: true, json: async () => ({ uris: ["turn:t:3478"], username: "u", password: "p" }) }) as never,
-    async (u) => ({ name: u === "@you:s" ? "You" : u }),
+    () => fetch,
+    async (u) => {
+      if (opts.profileGate) await opts.profileGate;
+      return { name: u === "@you:s" ? "You" : u };
+    },
     async () => (opts.members ? opts.members.find((m) => m.userId !== "@me:s")?.userId : "@you:s"),
   );
   calls.attach(client);
@@ -95,6 +120,41 @@ describe("calls on the phone", () => {
     await expect(g.calls.place("!r:s", false)).rejects.toMatchObject({ code: "unsupported" });
   });
 
+  it("gives up asking the homeserver for TURN servers after ten seconds, and the call goes on without them", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = setup({ turn: "hang" });
+      const placing = h.calls.place("!r:s", false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await placing;
+      expect(h.states.at(-1)).toMatchObject({ turn: "failed", issues: 1 });
+      expect(h.states.at(-1)!.lastIssue).toMatchObject({
+        where: "turn servers",
+        message: "the homeserver's TURN servers could not be asked: no answer after 10 s",
+      });
+      expect(h.sent.some((x) => x.type === "m.call.invite")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says whether the homeserver gave relay servers, had none, or refused to say", async () => {
+    const ok = setup();
+    await ok.calls.place("!r:s", false);
+    await tick();
+    expect(ok.states.at(-1)).toMatchObject({ turn: "ok", issues: 0 });
+
+    const none = setup({ turn: "none" });
+    await none.calls.place("!r:s", false);
+    await tick();
+    expect(none.states.at(-1)).toMatchObject({ turn: "none", issues: 0 });
+
+    const http = setup({ turn: "http" });
+    await http.calls.place("!r:s", false);
+    await tick();
+    expect(http.states.at(-1)).toMatchObject({ turn: "failed", issues: 1 });
+  });
+
   it("gives the screen the other side's picture when the platform has one", async () => {
     const h = setup();
     await h.calls.place("!r:s", true);
@@ -102,6 +162,31 @@ describe("calls on the phone", () => {
     h.setStreams({ remote });
     await tick();
     expect(h.states.at(-1)).toMatchObject({ remote, remoteCameraOff: false });
+  });
+
+  it("does not put a call back on the screen after the account is gone", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const h = setup({ profileGate: gate });
+    h.push({
+      contentJson: JSON.stringify({
+        call_id: "c1",
+        party_id: "p",
+        version: "1",
+        lifetime: 60000,
+        invitee: "@me:s",
+        offer: { type: "offer", sdp: "v=0 m=audio" },
+      }),
+    });
+    await tick();
+    // The name of the caller is still being looked up when the account goes.
+    h.calls.detach();
+    expect(h.states.at(-1)).toBeNull();
+    release();
+    await tick();
+    expect(h.states.at(-1)).toBeNull();
   });
 
   it("says unsupported for sharing the screen, and is quiet after it is detached", async () => {

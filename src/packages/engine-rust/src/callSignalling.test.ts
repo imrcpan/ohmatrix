@@ -16,6 +16,9 @@ class FakePeer implements Peer {
   log: string[] = [];
   added: IceCandidate[] = [];
   closed = false;
+  servers: IceServer[] = [];
+  /** When set, an answer waits for it: a negotiation that never finishes. */
+  answerGate?: Promise<void>;
   private cand: (c: IceCandidate | null) => void = () => {};
   private conn: (s: "connected" | "disconnected" | "failed") => void = () => {};
   /** The video abilities (set by `setup({ videoPeer })`): what it can send, the orders asked for, the descriptions in force and what moved. */
@@ -46,6 +49,7 @@ class FakePeer implements Peer {
   }
   async createAnswer(): Promise<SessionDescription> {
     this.log.push("createAnswer");
+    if (this.answerGate) await this.answerGate;
     return { type: "answer", sdp: "answer-sdp" };
   }
   async setLocalDescription(d: SessionDescription) {
@@ -75,17 +79,43 @@ class FakePeer implements Peer {
   }
 }
 
-function setup(opts: { me?: string; refuseMedia?: boolean; videoPeer?: { sendable: string[] } } = {}) {
+function setup(
+  opts: {
+    me?: string;
+    refuseMedia?: boolean;
+    videoPeer?: { sendable: string[] };
+    /** The event types the room refuses to take. */
+    sendFails?: string[];
+    /** Holds these event types until the promise is let go, as a slow room does. */
+    sendGates?: Record<string, Promise<void>>;
+    /** The homeserver cannot be asked for its TURN servers. */
+    turnFails?: boolean;
+    /** The relay servers the homeserver gives. */
+    turn?: IceServer[];
+    /** No peer connection can be made. */
+    newPeerFails?: boolean;
+    /** The devices take their time to start, so a hangup can come while they do. */
+    hangStart?: boolean;
+  } = {},
+) {
   const sent: { roomId: string; type: string; content: Record<string, unknown> }[] = [];
+  const logs: string[] = [];
   const peers: FakePeer[] = [];
   const timers: { cb: () => void; ms: number; live: boolean }[] = [];
   const states: (CallInfo | null)[] = [];
   let id = 0;
   let clock = 1_000_000;
+  let releaseStart = () => {};
+  const startGate = opts.hangStart
+    ? new Promise<void>((r) => {
+        releaseStart = r;
+      })
+    : null;
   const mediaLog: string[] = [];
   const media: Media = {
     start: async (_p, video) => {
       if (opts.refuseMedia) throw new Error("denied");
+      if (startGate) await startGate;
       mediaLog.push(video ? "start:video" : "start:audio");
     },
     setMuted: (m) => void mediaLog.push(`mute:${m}`),
@@ -93,13 +123,23 @@ function setup(opts: { me?: string; refuseMedia?: boolean; videoPeer?: { sendabl
     stop: () => void mediaLog.push("stop"),
   };
   const t: Transport = {
-    send: async (roomId, type, content) => void sent.push({ roomId, type, content }),
-    newPeer: (_s: IceServer[]) => {
+    send: async (roomId, type, content) => {
+      const gate = opts.sendGates?.[type];
+      if (gate) await gate;
+      if (opts.sendFails?.includes(type)) throw new Error("the room did not take it");
+      sent.push({ roomId, type, content });
+    },
+    newPeer: (servers: IceServer[]) => {
+      if (opts.newPeerFails) throw new Error("no connection could be made");
       const p = new FakePeer(peers.length === 0 && wantVideo ? "v=0 m=audio m=video" : "v=0 m=audio", opts.videoPeer);
+      p.servers = servers;
       peers.push(p);
       return p;
     },
-    iceServers: async () => [],
+    iceServers: async () => {
+      if (opts.turnFails) throw new Error("the TURN servers could not be asked");
+      return opts.turn ?? [];
+    },
     media,
     now: () => clock,
     later: (cb, ms) => {
@@ -108,6 +148,7 @@ function setup(opts: { me?: string; refuseMedia?: boolean; videoPeer?: { sendabl
       return () => void (x.live = false);
     },
     newId: () => `id${++id}`,
+    log: (...a: unknown[]) => void logs.push(a.map(String).join(" ")),
   };
   let wantVideo = false;
   const s = new CallSignalling(
@@ -122,6 +163,7 @@ function setup(opts: { me?: string; refuseMedia?: boolean; videoPeer?: { sendabl
     states,
     mediaLog,
     timers,
+    logs,
     tick: (ms: number) => {
       clock += ms;
       for (const x of timers.filter((x) => x.live && x.ms <= ms)) {
@@ -131,6 +173,12 @@ function setup(opts: { me?: string; refuseMedia?: boolean; videoPeer?: { sendabl
     },
     last: () => states[states.length - 1],
     video: () => void (wantVideo = true),
+    /** Lets the room take this event again (after it refused it). */
+    allow: (type: string) => {
+      const at = opts.sendFails?.indexOf(type) ?? -1;
+      if (at >= 0) opts.sendFails!.splice(at, 1);
+    },
+    releaseStart: () => releaseStart(),
   };
 }
 
@@ -163,6 +211,42 @@ describe("placing a call", () => {
     const b = setup({ refuseMedia: true });
     await expect(b.s.place("!r:s", "@you:s", false)).rejects.toThrow("no_media");
     expect(b.s.current).toBeNull();
+  });
+
+  it("keeps a candidate batch the room does not take, and the next flush carries it", async () => {
+    const h = setup({ sendFails: ["m.call.candidates"] });
+    await h.s.place("!r:s", "@you:s", false);
+    const callId = h.sent[0]!.content["call_id"];
+    await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    h.peers[0]!.found("c1");
+    h.tick(150);
+    await flush();
+    // The candidates did not go, and that is in the state and the log: the call itself stands.
+    expect(h.last()).toMatchObject({ phase: "connecting", issues: 1 });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "send m.call.candidates", message: "the room did not take it" });
+    expect(h.logs.some((l) => l.includes("failed: send m.call.candidates"))).toBe(true);
+    // The batch was kept, not dropped: the next one carries both candidates.
+    h.allow("m.call.candidates");
+    h.peers[0]!.found("c2");
+    h.tick(150);
+    await flush();
+    const batch = h.sent.filter((x) => x.type === "m.call.candidates").at(-1)!;
+    expect((batch.content["candidates"] as { candidate: string }[]).map((c) => c.candidate)).toEqual(["c1", "c2"]);
+  });
+
+  it("records the TURN servers it could not ask for, and places the call with none", async () => {
+    const h = setup({ turnFails: true });
+    await h.s.place("!r:s", "@you:s", false);
+    expect(h.sent.some((x) => x.type === "m.call.invite")).toBe(true);
+    expect(h.last()).toMatchObject({ phase: "ringing", turn: "failed", issues: 1 });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "turn servers" });
+    expect(h.logs.some((l) => l.includes("failed: turn servers"))).toBe(true);
+  });
+
+  it("says in the log why the devices were refused, even though the call leaves the screen", async () => {
+    const h = setup({ refuseMedia: true });
+    await expect(h.s.place("!r:s", "@you:s", false)).rejects.toThrow("no_media");
+    expect(h.logs.some((l) => l.includes("failed: microphone and camera") && l.includes("denied"))).toBe(true);
   });
 
   it("rings out after the invitation's lifetime: a hangup goes to the room, and the call ends as unanswered", async () => {
@@ -553,5 +637,304 @@ describe("watching the picture of a video call", () => {
     peer.bytes = { sent: 0, received: 1000, sendingCodec: "H264" };
     await seconds(g, 10);
     expect(g.sent.some((x) => x.type === "m.call.negotiate")).toBe(false);
+  });
+});
+
+describe("failures of the signalling and the life of the call", () => {
+  it("ends the call with the failure when the invitation cannot be sent", async () => {
+    const h = setup({ sendFails: ["m.call.invite"] });
+    await expect(h.s.place("!r:s", "@you:s", false)).rejects.toThrow("the invitation could not be sent");
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "failed", issues: 1 });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "send m.call.invite" });
+    expect(h.mediaLog).toContain("stop");
+    expect(h.peers[0]!.closed).toBe(true);
+  });
+
+  it("ends the call with the failure when the answer cannot be sent", async () => {
+    const h = setup({ sendFails: ["m.call.answer"] });
+    await h.s.receive(ev("m.call.invite", { call_id: "c1", party_id: "theirs", lifetime: 60000, offer: { type: "offer", sdp: "v=0 m=audio" } }));
+    await h.s.answer(false);
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "failed", issues: 1 });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "send m.call.answer" });
+    expect(h.mediaLog).toContain("stop");
+    expect(h.peers[0]!.closed).toBe(true);
+  });
+
+  it("does not start a call when no connection can be made", async () => {
+    const h = setup({ newPeerFails: true });
+    await expect(h.s.place("!r:s", "@you:s", false)).rejects.toThrow("no connection could be made");
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "failed" });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "the connection" });
+    expect(h.mediaLog).not.toContain("start:audio");
+  });
+
+  it("does not ring when the call is hung up while the devices start", async () => {
+    const h = setup({ hangStart: true });
+    const placing = h.s.place("!r:s", "@you:s", false);
+    await Promise.resolve();
+    await h.s.hangup();
+    h.releaseStart();
+    await placing;
+    expect(h.sent.some((x) => x.type === "m.call.invite")).toBe(false);
+    expect(h.mediaLog).toContain("stop");
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "hangup" });
+  });
+
+  it("says whether the homeserver gave relay servers, has none, or could not be asked", async () => {
+    const ok = setup({ turn: [{ urls: ["turn:example.org"], username: "u", credential: "p" }] });
+    const placing = ok.s.place("!r:s", "@you:s", false);
+    // Before the homeserver is asked, the state says it is not known.
+    expect(ok.states[0]).toMatchObject({ turn: "unknown" });
+    await placing;
+    expect(ok.last()).toMatchObject({ turn: "ok" });
+    expect(ok.peers[0]!.servers).toHaveLength(1);
+    expect(ok.states.some((s) => s?.turn === "ok")).toBe(true);
+
+    const none = setup();
+    await none.s.place("!r:s", "@you:s", false);
+    expect(none.last()).toMatchObject({ turn: "none", issues: 0 });
+
+    const failed = setup({ turnFails: true });
+    await failed.s.place("!r:s", "@you:s", false);
+    expect(failed.last()).toMatchObject({ turn: "failed" });
+  });
+
+  it("keeps the last failure on the call that has ended", async () => {
+    const h = setup({ turnFails: true });
+    await h.s.place("!r:s", "@you:s", false);
+    await h.s.hangup();
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "hangup", issues: 1 });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "turn servers" });
+  });
+
+  it("stops a negotiation that timed out: no late answer goes out", async () => {
+    const h = setup({ videoPeer: { sendable: ["VP8"] } });
+    const { callId, peer } = await upVideoCall(h, ["VP8"]);
+    let release = () => {};
+    peer.answerGate = new Promise<void>((r) => {
+      release = r;
+    });
+    const before = h.sent.length;
+    const handling = h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    h.tick(8000);
+    await handling;
+    expect(h.last()!.lastIssue).toMatchObject({ where: "negotiation" });
+    // The work that was still waiting finishes late; it must not answer any more.
+    release();
+    await flush();
+    expect(h.sent.slice(before).some((x) => x.type === "m.call.negotiate")).toBe(false);
+  });
+
+  it("tells the room the call is over when the invitation went out after it was hung up here", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const h = setup({ sendGates: { "m.call.invite": gate } });
+    const placing = h.s.place("!r:s", "@you:s", false);
+    // Long enough for the invitation to be in the room's hands, and not yet taken.
+    await flush();
+    await flush();
+    await h.s.hangup();
+    release();
+    await placing;
+    const hangups = h.sent.filter((x) => x.type === "m.call.hangup");
+    expect(h.sent.some((x) => x.type === "m.call.invite")).toBe(true);
+    // One from the hangup, and one that stops the ringing the invitation would have started.
+    expect(hangups).toHaveLength(2);
+    expect(hangups[1]!.content["reason"]).toBe("user_hangup");
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "hangup" });
+    expect(h.mediaLog).toContain("stop");
+  });
+
+  it("does not touch the connection with what arrives for a call that is over", async () => {
+    const h = setup();
+    await h.s.place("!r:s", "@you:s", false);
+    const callId = h.sent[0]!.content["call_id"];
+    await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    const peer = h.peers[0]!;
+    await h.s.hangup();
+    expect(peer.closed).toBe(true);
+    const log = peer.log.length;
+    const issues = h.last()!.issues;
+    // A second answer, a late negotiation, candidates and a hangup of the other side: all for a call that has let its connection go.
+    await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs2", answer: { type: "answer", sdp: "b" } }));
+    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: "v=0 m=audio" } }));
+    await h.s.receive(ev("m.call.candidates", { call_id: callId, party_id: "theirs", candidates: [{ candidate: "c", sdpMid: "0", sdpMLineIndex: 0 }] }));
+    await h.s.receive(ev("m.call.hangup", { call_id: callId, party_id: "theirs", reason: "user_hangup" }));
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "hangup" });
+    expect(peer.log.length).toBe(log);
+    expect(peer.added).toEqual([]);
+    expect(h.last()!.issues).toBe(issues);
+  });
+
+  it("tries a candidate batch that did not go out again on its own, and keeps trying while the room refuses", async () => {
+    const h = setup({ sendFails: ["m.call.candidates"] });
+    await h.s.place("!r:s", "@you:s", false);
+    await h.s.receive(ev("m.call.answer", { call_id: h.sent[0]!.content["call_id"], party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    h.peers[0]!.found("c");
+    h.tick(150);
+    await flush();
+    expect(h.sent.some((x) => x.type === "m.call.candidates")).toBe(false);
+    const issues = h.last()!.issues;
+    // The room takes it again; the retry does not wait for another candidate to come.
+    h.allow("m.call.candidates");
+    h.tick(2000);
+    await flush();
+    const batch = h.sent.find((x) => x.type === "m.call.candidates");
+    expect(batch!.content["candidates"]).toEqual([{ candidate: "c", sdpMid: "0", sdpMLineIndex: 0 }]);
+    expect(h.last()!.issues).toBe(issues);
+  });
+
+  it("lets the call go when the caller picked another session", async () => {
+    const h = setup();
+    await h.s.place("!r:s", "@you:s", false);
+    const callId = h.sent[0]!.content["call_id"];
+    await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    // Another session of this account answered, and the caller took it: this one is not in the call any more.
+    await h.s.receive(ev("m.call.select_answer", { call_id: callId, selected_party_id: "someone-else" }));
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "cancelled" });
+    expect(h.mediaLog).toContain("stop");
+    expect(h.peers[0]!.closed).toBe(true);
+  });
+
+  it("does not put the candidates of another session on the connection", async () => {
+    const h = setup();
+    await h.s.place("!r:s", "@you:s", false);
+    const callId = h.sent[0]!.content["call_id"];
+    await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    await h.s.receive(ev("m.call.candidates", { call_id: callId, party_id: "other", candidates: [{ candidate: "x", sdpMid: "0", sdpMLineIndex: 0 }] }));
+    expect(h.peers[0]!.added).toEqual([]);
+    await h.s.receive(ev("m.call.candidates", { call_id: callId, party_id: "theirs", candidates: [{ candidate: "y", sdpMid: "0", sdpMLineIndex: 0 }] }));
+    expect(h.peers[0]!.added.map((c) => c.candidate)).toEqual(["y"]);
+  });
+
+  it("ignores events of another room or person that carry the call id", async () => {
+    const h = setup();
+    await h.s.place("!r:s", "@you:s", false);
+    const callId = h.sent[0]!.content["call_id"];
+    await h.s.receive(ev("m.call.answer", { call_id: callId, party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    const phase = h.last()!.phase;
+    await h.s.receive(ev("m.call.hangup", { call_id: callId, reason: "user_hangup" }, { roomId: "!other:s" }));
+    expect(h.last()!.phase).toBe(phase);
+    await h.s.receive(ev("m.call.hangup", { call_id: callId, reason: "user_hangup" }, { sender: "@evil:s" }));
+    expect(h.last()!.phase).toBe(phase);
+  });
+
+  it("ends the call when the room has not taken the invitation in fifteen seconds", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const h = setup({ sendGates: { "m.call.invite": gate } });
+    const placing = h.s.place("!r:s", "@you:s", false);
+    await flush();
+    await flush();
+    h.tick(15_000);
+    await placing;
+    expect(h.last()).toMatchObject({ phase: "ended", endReason: "failed" });
+    expect(h.last()!.lastIssue).toMatchObject({ where: "send m.call.invite", message: "no answer after 15 s" });
+    expect(h.mediaLog).toContain("stop");
+    // The invitation goes out afterwards: it is followed by a hangup, or the other side rings for a call that is over.
+    release();
+    await flush();
+    expect(h.sent.filter((x) => x.type === "m.call.hangup")).toHaveLength(1);
+  });
+
+  it("refuses a second description while one is being applied, without making it stale", async () => {
+    const h = setup({ videoPeer: { sendable: ["VP8"] } });
+    const { callId, peer } = await upVideoCall(h, ["VP8"]);
+    let release = () => {};
+    peer.answerGate = new Promise<void>((r) => {
+      release = r;
+    });
+    const first = h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    await flush();
+    const before = h.sent.length;
+    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    expect(h.last()!.lastIssue).toMatchObject({ where: "negotiation", message: "another one is still being applied" });
+    release();
+    await first;
+    await flush();
+    // The first negotiation was not made stale by the refusal: its answer goes out.
+    expect(h.sent.slice(before).some((x) => x.type === "m.call.negotiate")).toBe(true);
+  });
+
+  it("keeps the connection to one description while a timed-out negotiation still runs", async () => {
+    const h = setup({ videoPeer: { sendable: ["VP8"] } });
+    const { callId, peer } = await upVideoCall(h, ["VP8"]);
+    let release = () => {};
+    peer.answerGate = new Promise<void>((r) => {
+      release = r;
+    });
+    const first = h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    h.tick(8000);
+    await first;
+    expect(h.last()!.lastIssue).toMatchObject({ where: "negotiation" });
+    // The native steps are still running: nothing else may change the peer meanwhile, and that is said.
+    const issues = h.last()!.issues;
+    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    expect(h.last()!.issues).toBe(issues + 1);
+    expect(h.last()!.lastIssue).toMatchObject({ message: "another one is still being applied" });
+    // It ends late: no answer, and the connection takes descriptions again.
+    release();
+    await flush();
+    const before = h.sent.length;
+    await h.s.receive(ev("m.call.negotiate", { call_id: callId, party_id: "theirs", description: { type: "offer", sdp: sdpWith("VP8") } }));
+    await flush();
+    expect(h.sent.slice(before).some((x) => x.type === "m.call.negotiate")).toBe(true);
+  });
+
+  it("does not apply a negotiation that was found too late", async () => {
+    const h = setup({ videoPeer: { sendable: ["VP8"] } });
+    const { callId, peer } = await upVideoCall(h, ["VP8"]);
+    const before = h.sent.length;
+    await h.s.receive(
+      ev("m.call.negotiate", { call_id: callId, party_id: "theirs", lifetime: 1000, description: { type: "offer", sdp: sdpWith("VP8") } }, { ageMs: 5000 }),
+    );
+    expect(peer.log).not.toContain("remote:offer");
+    expect(h.sent.slice(before).some((x) => x.type === "m.call.negotiate")).toBe(false);
+    expect(h.last()!.issues).toBe(0);
+  });
+
+  it("does not stop the media of a call that started after an earlier one ended", async () => {
+    const h = setup({ hangStart: true });
+    const first = h.s.place("!r:s", "@you:s", false);
+    await flush();
+    await h.s.hangup();
+    h.s.dismiss();
+    // A new call is on while the devices of the first one are still starting.
+    const second = h.s.place("!r:s", "@you:s", false);
+    await flush();
+    h.releaseStart();
+    await first;
+    await second;
+    // Only the hangup stopped the devices: the late start of the first call left the second one's media alone.
+    expect(h.mediaLog.filter((x) => x === "stop")).toHaveLength(1);
+    expect(h.sent.filter((x) => x.type === "m.call.invite")).toHaveLength(1);
+  });
+
+  it("writes a failure that keeps repeating again after ten seconds, and counts every one of them", async () => {
+    const h = setup({ sendFails: ["m.call.candidates"] });
+    await h.s.place("!r:s", "@you:s", false);
+    await h.s.receive(ev("m.call.answer", { call_id: h.sent[0]!.content["call_id"], party_id: "theirs", answer: { type: "answer", sdp: "a" } }));
+    const repeat = async () => {
+      h.peers[0]!.found("c");
+      h.tick(150);
+      await flush();
+    };
+    const written = () => h.logs.filter((l) => l.includes("failed: send m.call.candidates")).length;
+    await repeat();
+    await repeat();
+    const first = h.last()!.issues;
+    // Both failures are counted; the second one, being the same, is not written again.
+    expect(first).toBeGreaterThanOrEqual(2);
+    expect(written()).toBe(1);
+    h.tick(10_000);
+    await flush();
+    await repeat();
+    // The failure is counted again, and written again: more than ten seconds have gone by since the first line.
+    expect(h.last()!.issues).toBeGreaterThan(first);
+    expect(written()).toBe(2);
   });
 });

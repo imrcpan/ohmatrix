@@ -2,7 +2,7 @@ import { EngineError, type DeviceInfo } from "@ohmatrix/core";
 
 export type Fetch = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string },
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 /** Where and as whom to ask the homeserver. */

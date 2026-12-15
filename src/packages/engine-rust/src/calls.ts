@@ -86,6 +86,9 @@ export class RustCalls implements CallsApi {
   }
 
   detach(): void {
+    // The account is going away: the call is ended here without a word to the room, so no device keeps capturing behind a screen
+    // that is gone.
+    this.signalling.abandon();
     this.sub?.cancel();
     this.sub = null;
     this.client = null;
@@ -96,25 +99,55 @@ export class RustCalls implements CallsApi {
   private async onEvent(e: RawCallEvent): Promise<void> {
     let content: Record<string, unknown>;
     try {
-      content = JSON.parse(e.contentJson) as Record<string, unknown>;
-    } catch {
+      const parsed: unknown = JSON.parse(e.contentJson);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("the content is not an object");
+      content = parsed as Record<string, unknown>;
+    } catch (err) {
+      // An event of the call kind whose content is not JSON: it is not one of a call, and the fact that it came is still said.
+      console.log("call: an event that cannot be read:", e.type, e.eventId, err instanceof Error ? err.message : String(err));
       return;
     }
     const event: CallEvent = { roomId: e.roomId, type: e.type, sender: e.sender, eventId: e.eventId, ageMs: e.ageMs, content };
-    // Who is calling is looked up before the screen rings, so it says a name and not an id.
+    // Who is calling is looked up while the event is handled, not before it: a slow lookup must not let a hangup that comes after
+    // the invitation be handled first (the call it belongs to does not exist yet then, and the invitation rings afterwards).
     if (e.type === "m.call.invite" && e.sender !== this.client?.userId())
-      this.names.set(e.sender, await this.profileOf(e.sender).catch(() => ({ name: e.sender })));
-    await this.signalling.receive(event);
+      void this.profileOf(e.sender)
+        .then((who) => {
+          this.names.set(e.sender, who);
+          if (this.signalling.current?.peer === e.sender) void this.show(this.signalling.current);
+        })
+        .catch((err) => {
+          // The id is shown instead of the name, and the reason is in the log: nobody is kept from ringing for a name.
+          console.log("call: the name of the caller is not known:", e.sender, err instanceof Error ? err.message : String(err));
+        });
+    // The subscription does not wait for this: a rejection must be said here, not become an unhandled one.
+    await this.signalling.receive(event).catch((err) => {
+      console.log("call: an event that could not be handled:", e.type, e.eventId, err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+    });
   }
 
   private async turnServers(): Promise<IceServer[]> {
     const s = this.need().session();
-    const r = await this.fetch()(`${s.homeserverUrl.replace(/\/$/, "")}/_matrix/client/v3/voip/turnServer`, {
-      headers: { authorization: `Bearer ${s.accessToken}` },
-    });
-    if (!r.ok) return [];
-    const j = (await r.json()) as { uris?: string[]; username?: string; password?: string };
-    return j.uris?.length ? [{ urls: j.uris, ...(j.username ? { username: j.username } : {}), ...(j.password ? { credential: j.password } : {}) }] : [];
+    // A homeserver that does not answer must not leave the call at "connecting" for ever: asking has a deadline of its own.
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const r = await this.fetch()(`${s.homeserverUrl.replace(/\/$/, "")}/_matrix/client/v3/voip/turnServer`, {
+        headers: { authorization: `Bearer ${s.accessToken}` },
+        signal: controller.signal,
+      });
+      if (!r.ok) {
+        // The signing is what the conversation keeps of this: with no relay, a call across two networks may not get through.
+        throw new Error(`the homeserver's TURN servers could not be asked: HTTP ${r.status}`);
+      }
+      const j = (await r.json()) as { uris?: string[]; username?: string; password?: string };
+      return j.uris?.length ? [{ urls: j.uris, ...(j.username ? { username: j.username } : {}), ...(j.password ? { credential: j.password } : {}) }] : [];
+    } catch (err) {
+      if (controller.signal.aborted) throw new Error("the homeserver's TURN servers could not be asked: no answer after 10 s", { cause: err });
+      throw err;
+    } finally {
+      clearTimeout(deadline);
+    }
   }
 
   private refreshStreams() {
@@ -127,11 +160,17 @@ export class RustCalls implements CallsApi {
       this.listeners.forEach((cb) => cb(null));
       return;
     }
+    // The account is gone: a name that arrives late must not put the call back on a screen that was cleared when it was detached.
+    if (!this.client) return;
     let who = this.names.get(info.peer);
     if (!who) {
-      who = await this.profileOf(info.peer).catch(() => ({ name: info.peer }));
+      who = await this.profileOf(info.peer).catch((err) => {
+        console.log("call: the name of the other person is not known:", info.peer, err instanceof Error ? err.message : String(err));
+        return { name: info.peer };
+      });
       this.names.set(info.peer, who);
     }
+    if (!this.client) return;
     // A change that came while the name was being looked up is the newer one: this is what the call is now.
     const now = this.signalling.current ?? info;
     const streams = now.phase === "ended" ? {} : (this.platform?.streams() ?? {});
@@ -152,6 +191,10 @@ export class RustCalls implements CallsApi {
       ...(now.videoNotice ? { videoNotice: now.videoNotice } : {}),
       ...(this.platform?.speaker ? { speaker: this.platform.speaker.get() } : {}),
       ...(now.connectedAt ? { connectedAt: now.connectedAt } : {}),
+      // What the conversation knows of itself: the screen shows the relay and the failures, and the log has them.
+      issues: now.issues,
+      turn: now.turn,
+      ...(now.lastIssue ? { lastIssue: now.lastIssue } : {}),
       ...(streams.remote ? { remote: streams.remote } : {}),
       ...(streams.local ? { local: streams.local } : {}),
     };
