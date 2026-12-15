@@ -6,7 +6,8 @@ A version lists what changed since the version before it.
 
 ## [1.4.4] - 2026.12.15
 
-Fix escaping errors in font names.
+- Fix inconsistent font weight in mixed non-English and English text.
+- Fix escaping errors in font names.
 
 ## [1.4.3] - 2026.12.14
 
