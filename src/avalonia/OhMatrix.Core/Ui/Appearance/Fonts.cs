@@ -121,12 +121,12 @@ public static class Fonts {
     /// <summary>Takes the fonts and weights of the preferences; new families are made when any of them changed, so that what holds the old ones can tell.</summary>
     public static void Use(Preferences p)
     {
-        var general = Named(p.Font);
+        var general = Chosen(p.Font);
         // Null and the empty name follow the general font; the chain of the
         // general font itself is the system's own.
-        var english = Chain(p.EnglishFont, general);
-        var other = Chain(p.OtherFont, general);
-        var mono = Named(p.MonoFont);
+        var english = Chain(Chosen(p.EnglishFont), general);
+        var other = Chain(Chosen(p.OtherFont), general);
+        var mono = Chosen(p.MonoFont);
         var monospaced = mono == null ? "monospace" : mono + ", monospace";
         var light = (FontWeight)p.LightWeight;
         var normal = (FontWeight)p.NormalWeight;
@@ -338,7 +338,7 @@ public static class Fonts {
             // that is there is the one their applications use.
             _ => kde ?? xfce ?? gtk ?? lxqt,
         };
-        return value == null ? null : EnglishFamily(FamilyOf(value));
+        return value == null ? null : Chosen(FamilyOf(value));
     }
 
     // Which desktop the session is: from the names the session gives itself.
@@ -486,29 +486,92 @@ public static class Fonts {
         return description.Trim();
     }
 
-    // The name a family is known by in English. A GTK desktop gives its font
-    // with the name of the person's language ("苹方-简"), and neither Skia nor
-    // fontconfig matches that as it stands: the answer is the font of the
-    // fallback, not the one the desktop shows. fontconfig names a font in
-    // every language it has, and the English name is the one Skia knows. A
-    // name that matches no font is kept as it is.
-    private static string EnglishFamily(string family)
+    // The family a name of the preferences names. fontconfig knows a family
+    // by its name, and a font by its full name, which is the family and the
+    // style ("Noto Sans CJK SC Medium"): the font settings list some fonts by
+    // the full name, and a name that names no family at all is given some
+    // other font by Skia, which draws letters that were not asked for in it
+    // (and in its weight). A name that no font has is kept as it is, and the
+    // letters it cannot draw fall to the fonts behind it in the chain. The
+    // name kept is the family's English one, the name Skia knows, when the
+    // desktop names a font in the language of the person ("苹方-简").
+    internal static string? Chosen(string? name)
     {
-        var answer = Run("fc-match", "--format",
-            "%{family}\t%{familylang}\n", FamilyPattern(family));
-        return answer == null ? family : EnglishFamilyOf(answer, family);
+        var wanted = Named(name);
+        if (wanted == null)
+            return null;
+        var family = Answer("family", wanted);
+        if (family != null) {
+            // A name Skia matches as it is is the one to ask for: fontconfig
+            // may name a font in several languages, and the other names of
+            // the answer are not what the font settings show.
+            return Matches(wanted) ? wanted : EnglishFamilyOf(family, wanted);
+        }
+
+        var full = Answer("fullname", wanted);
+        return full == null ? wanted : EnglishFamilyName(full);
     }
 
-    // The fontconfig pattern that asks for a family by its name. A bare name is
-    // a pattern of its own language: "-" starts the size ("苹方-简" is the
-    // family "苹方" at the size "简"), "," starts the next family, ":" the
-    // properties and "=" a value, so a name that has one of them is matched
-    // as something else and fontconfig answers with its fallback. Named by
-    // the family property, with those signs escaped, it is taken as it is.
+    // Whether Skia has a font by this name: a localized name of a font
+    // ("苹方-简") is given the font of the fallback, whose family is another
+    // name. Where there is no font manager (nothing is drawn) the name is
+    // kept as it is.
+    private static bool Matches(string name)
+    {
+        if (Application.Current == null)
+            return true;
+        var manager = FontManager.Current;
+        return manager.TryGetGlyphTypeface(new Typeface(name),
+            out var glyphs) && glyphs.FamilyName == name;
+    }
+
+    // The families of the fonts that fontconfig knows by one of their
+    // properties, and the languages of those names, one line for each font
+    // it knows so: the first one, or null when no font is named so.
+    private static string? Answer(string property, string name)
+    {
+        var answer = Run("fc-list", "--format", "%{family}\t%{familylang}\n",
+            Pattern(property, name));
+        if (answer == null)
+            return null;
+        var end = answer.IndexOf('\n');
+        return end < 0 ? answer : answer[..end];
+    }
+
+    // The English name in what fc-match answers, for a name that asks for a
+    // font that it matched: the answer is that font's names, and the English
+    // one is the one Skia knows.
+    internal static string EnglishFamilyName(string answer)
+    {
+        var tab = answer.IndexOf('\t');
+        if (tab < 0)
+            return answer.Trim();
+        var names = answer[..tab].Split(',').Select(n => n.Trim()).ToArray();
+        var langs = answer[(tab + 1)..].Split(',').Select(l => l.Trim())
+            .ToArray();
+        for (var i = 0; i < names.Length; i++)
+            if (i < langs.Length && langs[i].StartsWith("en",
+                    StringComparison.OrdinalIgnoreCase))
+                return names[i];
+        return names[0];
+    }
+
+    // The fontconfig pattern that asks for a font by one of its properties.
+    // A bare name is a pattern of its own language: "-" starts the size
+    // ("苹方-简" is the family "苹方" at the size "简"), "," starts the next
+    // family, ":" the properties and "=" a value, so a name that has one of
+    // them is matched as something else and fontconfig answers with its
+    // fallback. Named by a property, with those signs escaped, it is taken as
+    // it is.
     internal static string FamilyPattern(string family)
     {
-        var text = new StringBuilder(":family=");
-        foreach (var c in family) {
+        return Pattern("family", family);
+    }
+
+    internal static string Pattern(string property, string name)
+    {
+        var text = new StringBuilder(":").Append(property).Append('=');
+        foreach (var c in name) {
             if (c is '\\' or '-' or ',' or ':' or '=')
                 text.Append('\\');
             text.Append(c);

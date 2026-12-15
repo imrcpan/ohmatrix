@@ -102,4 +102,61 @@ public class SystemFontTests {
         Assert.DoesNotContain("-apple-system", Fonts.English.FamilyNames);
         Assert.DoesNotContain("Segoe UI", Fonts.English.FamilyNames);
     }
+
+    [Theory]
+    // The font settings list a font by its family and its style ("Noto Sans
+    // CJK SC Medium"), and Skia would be given the font of the fallback for
+    // that name: the family is the one that is asked for.
+    [InlineData("FandolFang\tFandolFang R\ten,en", "FandolFang")]
+    // Names of no font are kept, and the letters they cannot draw fall to
+    // the fonts behind them.
+    [InlineData(null, null)]
+    public void The_name_of_a_font_is_its_family(string? answer,
+        string? family)
+    {
+        Assert.Equal(family,
+            answer == null ? null : Fonts.EnglishFamilyName(answer));
+    }
+
+    [Fact]
+    public void A_font_named_by_its_family_and_style_is_searched_by_its_family()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        // fc-list names a font's family and its style apart, and a family
+        // with a style is not a family of fontconfig.
+        Assert.Equal(":fullname=Noto Sans CJK SC Medium",
+            Fonts.Pattern("fullname", "Noto Sans CJK SC Medium"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData(null)]
+    public void An_empty_name_is_no_font(string? name)
+    {
+        Assert.Null(Fonts.Chosen(name));
+    }
+
+    [Fact]
+    public void A_name_that_is_a_family_and_a_style_is_that_family()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        // The machine may not have the font; where it does, the name of its
+        // family is the one the font settings would have listed.
+        var chosen = Fonts.Chosen("Noto Sans CJK SC Medium");
+        if (chosen == "Noto Sans CJK SC Medium")
+            Assert.Skip("The font is not installed.");
+        Assert.Equal("Noto Sans CJK SC", chosen);
+    }
+
+    [Fact]
+    public void A_name_that_no_font_has_is_kept()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        Assert.Equal("OhMatrix No Such Font",
+            Fonts.Chosen("OhMatrix No Such Font"));
+    }
 }
