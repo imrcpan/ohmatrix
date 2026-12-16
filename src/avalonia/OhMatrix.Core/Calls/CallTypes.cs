@@ -144,6 +144,9 @@ public sealed record CallInfo {
     public bool Muted { get; init; }
     public bool CameraOff { get; init; }
 
+    /// <summary>The other side's video camera is explicitly off (its picture is not expected).</summary>
+    public bool RemoteCameraOff { get; init; }
+
     /// <summary>The connection dropped and has not come back.</summary>
     public bool Poor { get; init; }
 

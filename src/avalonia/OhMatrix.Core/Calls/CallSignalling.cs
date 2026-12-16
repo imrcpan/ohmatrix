@@ -444,6 +444,7 @@ public sealed partial class CallSignalling {
                 Video = video,
                 Incoming = incoming,
                 CameraOff = !video,
+                RemoteCameraOff = !video,
             },
             Party = transport.NewId(),
         };
@@ -794,15 +795,26 @@ public sealed partial class CallSignalling {
         }
     }
 
-    private static bool CameraOnIn(JsonObject content)
+    private static bool? CameraOnIn(JsonObject content)
     {
-        return content["org.matrix.msc3077.sdp_stream_metadata"] is JsonObject
-                   meta
-               && meta.Any(m => m.Value is JsonObject o &&
-                                Text(o, "purpose") == "m.usermedia"
-                                && o["video_muted"] is JsonValue v &&
-                                v.TryGetValue<bool>(out var muted) &&
-                                !muted);
+        var meta =
+            content["org.matrix.msc3077.sdp_stream_metadata"] as JsonObject;
+        if (meta == null)
+            return null;
+        var cameraStreams = meta.Select(m => m.Value)
+            .OfType<JsonObject>()
+            .Where(o => Text(o, "purpose") == "m.usermedia")
+            .ToList();
+        if (cameraStreams.Count == 0)
+            return null;
+        var muted = cameraStreams.Select(o => o["video_muted"] is JsonValue v &&
+                                              v.TryGetValue<bool>(out var value)
+                ? (bool?)value
+                : null)
+            .ToList();
+        if (muted.Any(value => value == null))
+            return null;
+        return muted.Any(value => value == false);
     }
 
     /// <summary>A text of a JSON object; null when the key is absent or holds something else (a number, an object), never a throw.</summary>
@@ -906,6 +918,9 @@ public sealed partial class CallSignalling {
             var next = Make(e.RoomId, e.Sender, VideoLine().IsMatch(offer.Sdp),
                 true, callId);
             next.Offer = offer;
+            next.Info = next.Info with {
+                RemoteCameraOff = !(CameraOnIn(e.Content) ?? next.Info.Video)
+            };
             next.RemoteParty = inviteParty;
             call = next;
             var left = lifetime - TimeSpan.FromMilliseconds(e.AgeMs);
@@ -1070,6 +1085,14 @@ public sealed partial class CallSignalling {
 
         if (description.Type != "offer")
             return Task.CompletedTask;
+        var cameraOn = CameraOnIn(e.Content);
+        if (cameraOn != null) {
+            c.Info = c.Info with {
+                RemoteCameraOff = !cameraOn.Value
+            };
+            Emit();
+        }
+
         return QueueDescription(c, done =>
             ApplyNegotiation(c, party, description, done));
     }
@@ -1276,8 +1299,10 @@ public sealed partial class CallSignalling {
         c.StopTimer?.Invoke();
         c.StopTimer = null;
         c.Info = c.Info with {
-            Phase = CallPhase.Connecting
+            Phase = CallPhase.Connecting,
+            RemoteCameraOff = !(CameraOnIn(e.Content) ?? c.Info.Video)
         };
+        Emit();
         try {
             await peer.SetRemoteDescription(answer);
             if (!Alive(c))
