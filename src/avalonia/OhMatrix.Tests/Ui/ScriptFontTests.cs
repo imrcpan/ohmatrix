@@ -916,6 +916,40 @@ public class ScriptFontTests {
     }
 
     [AvaloniaFact]
+    public void Letters_of_a_language_are_drawn_in_its_matched_font()
+    {
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("zh-CN");
+        if (!FontManager.Current.TryMatchCharacter('中', FontStyle.Normal,
+                FontWeight.Normal, FontStretch.Normal, null, culture,
+                out var matched))
+            Assert.Skip("A font of the Chinese is needed.");
+        var expected = matched.FontFamily.FamilyNames[0];
+        var block = new TextBlock {
+            Text = "Hello 中文",
+            FontSize = 18
+        };
+        var window = Open(block);
+        try {
+            // No font of the other scripts chosen: the Chinese letters are
+            // drawn in the font the platform matches for the language of the
+            // interface, not in the one the system happens to offer (which
+            // may be Japanese and draw them in Japanese shapes).
+            Fonts.Use(new Preferences {
+                Locale = "zh-CN"
+            });
+            window.UpdateLayout();
+            var han = Letters(block.TextLayout)
+                .Where(l => char.IsLetter(l.Letter) && l.Letter > 0x7F)
+                .ToList();
+            Assert.NotEmpty(han);
+            Assert.All(han, l => Assert.Equal(expected, l.Font));
+        } finally {
+            Fonts.Use(new Preferences());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void A_non_latin_piece_is_drawn_by_its_chain_wherever_it_is()
     {
         var (wide, narrow) = Installed();

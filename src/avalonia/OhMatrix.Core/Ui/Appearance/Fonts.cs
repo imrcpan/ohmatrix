@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Avalonia;
 using Avalonia.Media;
@@ -6,11 +7,14 @@ using Avalonia.Media.TextFormatting;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using OhMatrix.Core.Model;
+using OhMatrix.Infra.Logging;
 
 namespace OhMatrix.Core.Ui.Appearance;
 
 /// <summary>The fonts of the interface: the system UI font (SF on Apple, Segoe UI on Windows, the one the desktop of Linux sets; the stack of theme.tsx) unless the person chose an installed one.</summary>
 public static class Fonts {
+    private static readonly Logger logger = Logger.GetDefault();
+
     // The fallbacks of a text, the last of which is the system's own font. On
     // Linux the system's own is the one the desktop sets for its interface,
     // or else the one fontconfig answers for sans-serif: the names of the
@@ -55,6 +59,27 @@ public static class Fonts {
     // gain or lose a letter while the app runs.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
         (string Family, int Letter), bool> covered = [];
+
+    // The culture of the language of the interface when its letters are also the letters of another language (the Chinese, the Japanese,
+    // the Korean), and the fonts the platform matched for those letters: the fonts of one language draw the shared letters in its shapes,
+    // and which font is installed is not the same on two computers, so none is named here.
+    private static CultureInfo? scriptCulture;
+
+    private static readonly CultureInfo Japanese =
+        CultureInfo.GetCultureInfo("ja");
+
+    private static readonly CultureInfo Korean =
+        CultureInfo.GetCultureInfo("ko");
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        (string Culture, int Letter), FontFamily?> matched = [];
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string, FontFamily> namedFamilies = [];
+
+    // How many families at the start of the chain of the other scripts are the person's own choice: the general and the system's fonts
+    // are behind the font of the language.
+    private static int otherChosen;
 
     /// <summary>
     /// The font of the interface, and of every text that is given none. It is the English font, the font of the other scripts, the general
@@ -140,9 +165,11 @@ public static class Fonts {
         // Null and the empty name follow the general font; the chain of the
         // general font itself is the system's own.
         var english = Chain(Chosen(p.EnglishFont), general);
-        var other = Chain(Chosen(p.OtherFont), general);
+        var chosenOther = Chosen(p.OtherFont);
+        var other = Chain(chosenOther, general);
         var mono = Chosen(p.MonoFont);
         var monospaced = mono == null ? "monospace" : mono + ", monospace";
+        var culture = ScriptCulture(p.Locale);
         var light = (FontWeight)p.LightWeight;
         var normal = (FontWeight)p.NormalWeight;
         var bold = (FontWeight)p.BoldWeight;
@@ -152,10 +179,15 @@ public static class Fonts {
         // by the families that texts are told to be drawn again.
         if (english != usedEnglish || other != usedOther ||
             monospaced != usedMono || light != lightWeight ||
-            normal != normalWeight || bold != boldWeight) {
+            normal != normalWeight || bold != boldWeight ||
+            !Equals(culture, scriptCulture)) {
             usedEnglish = english;
             usedOther = other;
             usedMono = monospaced;
+            scriptCulture = culture;
+            otherChosen = chosenOther == null
+                ? 0
+                : chosenOther.Split(", ").Length;
             lightWeight = light;
             normalWeight = normal;
             boldWeight = bold;
@@ -238,20 +270,133 @@ public static class Fonts {
     /// <summary>
     /// The family of the interface's font that draws a piece of the text: the first family of the English font (or of the font of the other
     /// scripts), in the order they are chosen, whose font has every letter of the piece, and the families after it, so that a letter no font of
-    /// the piece has is given to the fonts behind. A piece without a letter keeps the first family. The families of a chain are not left to the
-    /// text shaping to walk: Skia gives a run whose family cannot draw a letter to the font of the fallback rather than to the next family of
-    /// the chain, and gives another piece of the same text the next family, so the very same letter is drawn in two fonts.
+    /// the piece has is given to the fonts behind. The font chosen for the other scripts comes before the font of the language; the general
+    /// and the system's fonts come after it, as the font of the system may be one of another language that draws the same letters. A piece
+    /// without a letter keeps the first family. The families of a chain are not left to the text shaping to walk: Skia gives a run whose family
+    /// cannot draw a letter to the font of the fallback rather than to the next family of the chain, and gives another piece of the same text
+    /// the next family, so the very same letter is drawn in two fonts.
     /// </summary>
-    internal static FontFamily Family(ReadOnlySpan<char> text, bool english,
-        out int at)
+    internal static FontFamily Family(ReadOnlySpan<char> text, bool english)
     {
         var names = english ? englishNames : otherNames;
         var families = english ? englishFamilies : otherFamilies;
-        for (at = 0; at < names.Length; at++)
-            if (Covers(names[at], text))
-                return families[at];
-        at = 0;
+        for (var at = 0; at < names.Length; at++) {
+            if (!Covers(names[at], text))
+                continue;
+            if (!english && at >= otherChosen) {
+                var language = Matched(text);
+                if (language != null)
+                    return language;
+            }
+
+            return families[at];
+        }
+
+        if (!english) {
+            var language = Matched(text);
+            if (language != null)
+                return language;
+        }
+
         return families[0];
+    }
+
+    /// <summary>The culture whose shapes the letters of a piece are drawn in (see <see cref="Family"/>), or null to keep the text's own.</summary>
+    internal static CultureInfo? PieceCulture(ReadOnlySpan<char> text)
+    {
+        var letter = FirstLetter(text);
+        return letter == 0 ? null : CultureOf(letter);
+    }
+
+    // The font the platform matches for the language of the first letter of the piece, when it has every letter of it; null when the
+    // platform knows none. A font named in the code would be there on one computer and missing on the next.
+    private static FontFamily? Matched(ReadOnlySpan<char> text)
+    {
+        if (Application.Current == null)
+            return null;
+        var letter = FirstLetter(text);
+        if (letter == 0)
+            return null;
+        var culture = CultureOf(letter);
+        if (culture == null)
+            return null;
+        var key = (culture.Name, letter);
+        if (matched.TryGetValue(key, out var known))
+            return known;
+        FontFamily? family = null;
+        if (FontManager.Current.TryMatchCharacter(letter, FontStyle.Normal,
+                FontWeight.Normal, FontStretch.Normal, null, culture,
+                out var typeface)) {
+            var name = typeface.FontFamily.FamilyNames[0];
+            family = namedFamilies.GetOrAdd(name, n => new FontFamily(n));
+        }
+
+        if (family != null && !Covers(family.FamilyNames[0], text))
+            return null;
+        matched[key] = family;
+        return family;
+    }
+
+    // The culture of the language a letter belongs to when its letters are also the letters of another language: the Japanese and the
+    // Korean scripts are theirs alone, and the Chinese letters are the language of the interface's.
+    private static CultureInfo? CultureOf(int letter)
+    {
+        if (IsKana(letter))
+            return Japanese;
+        if (IsHangul(letter))
+            return Korean;
+        return IsHan(letter) ? scriptCulture : null;
+    }
+
+    // The culture of the language of the interface when it is one whose letters are also another language's; null for the others.
+    private static CultureInfo? ScriptCulture(string? locale)
+    {
+        var name = locale switch {
+            "zh-CN" or "zh-Hans" => "zh-CN",
+            "zh-TW" or "zh-HK" or "zh-Hant" => "zh-TW",
+            "ja" => "ja",
+            "ko" => "ko",
+            _ => null
+        };
+        if (name == null)
+            return null;
+        try {
+            return CultureInfo.GetCultureInfo(name);
+        } catch (CultureNotFoundException e) {
+            logger.Exception("Fonts", e);
+            return null;
+        }
+    }
+
+    // The first letter of the piece that is not Latin, as a code point; 0 when it has none.
+    private static int FirstLetter(ReadOnlySpan<char> text)
+    {
+        for (var at = 0; at < text.Length;) {
+            Rune.DecodeFromUtf16(text[at..], out var rune, out var used);
+            at += used;
+            if (Rune.IsLetter(rune) && rune.Value > 0x7F)
+                return rune.Value;
+        }
+
+        return 0;
+    }
+
+    private static bool IsKana(int letter)
+    {
+        return letter is >= 0x3040 and <= 0x30FF or
+            >= 0x31F0 and <= 0x31FF or >= 0xFF66 and <= 0xFF9D;
+    }
+
+    private static bool IsHangul(int letter)
+    {
+        return letter is >= 0x1100 and <= 0x11FF or >= 0x3130 and <= 0x318F or
+            >= 0xA960 and <= 0xA97F or >= 0xAC00 and <= 0xD7AF;
+    }
+
+    private static bool IsHan(int letter)
+    {
+        return letter is >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF or
+            >= 0xF900 and <= 0xFAFF or >= 0x20000 and <= 0x3FFFF;
     }
 
     // Whether the font of a family has every letter of the text. What is not

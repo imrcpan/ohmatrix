@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Media;
@@ -78,8 +79,6 @@ public sealed class ScriptTextFormatter : TextFormatter {
     // typeface.
     private sealed class Source(ITextSource source) : ITextSource {
         private TextRunProperties? seen;
-        private int englishAt = -1;
-        private int otherAt = -1;
         private PieceProperties? english;
         private PieceProperties? other;
 
@@ -93,7 +92,6 @@ public sealed class ScriptTextFormatter : TextFormatter {
             var weight = Fonts.Drawn(face.Weight);
             if (!ReferenceEquals(seen, properties)) {
                 seen = properties;
-                englishAt = otherAt = -1;
                 english = other = null;
             }
 
@@ -102,23 +100,25 @@ public sealed class ScriptTextFormatter : TextFormatter {
                 if (weight == face.Weight)
                     return run;
                 var one = english ??= new PieceProperties(properties,
-                    face.FontFamily, weight);
+                    face.FontFamily, weight, null);
                 return new TextCharacters(chars.Text, one);
             }
 
             var (length, isEnglish) = Fonts.Piece(chars.Text.Span);
-            var family = Fonts.Family(chars.Text.Span[..length], isEnglish,
-                out var at);
+            var piece0 = chars.Text.Span[..length];
+            var family = Fonts.Family(piece0, isEnglish);
             PieceProperties piece;
             if (isEnglish) {
-                if (english == null || englishAt != at)
-                    english = new PieceProperties(properties, family, weight);
-                englishAt = at;
+                if (english == null || english.Family != family)
+                    english = new PieceProperties(properties, family, weight,
+                        null);
                 piece = english;
             } else {
-                if (other == null || otherAt != at)
-                    other = new PieceProperties(properties, family, weight);
-                otherAt = at;
+                var culture = Fonts.PieceCulture(piece0);
+                if (other == null || other.Family != family ||
+                    other.Language != culture)
+                    other = new PieceProperties(properties, family, weight,
+                        culture);
                 piece = other;
             }
 
@@ -131,12 +131,18 @@ public sealed class ScriptTextFormatter : TextFormatter {
         private readonly TextRunProperties properties;
 
         public PieceProperties(TextRunProperties properties,
-            FontFamily family, FontWeight weight)
+            FontFamily family, FontWeight weight, CultureInfo? language)
         {
             this.properties = properties;
+            Language = language;
             var face = properties.Typeface;
             Typeface = new Typeface(family, face.Style, weight, face.Stretch);
         }
+
+        public FontFamily Family => Typeface.FontFamily;
+
+        // The language the letters are drawn in, when the font of the run is the one of a language; null keeps the text's.
+        public CultureInfo? Language { get; }
 
         public override Typeface Typeface { get; }
 
@@ -149,8 +155,8 @@ public sealed class ScriptTextFormatter : TextFormatter {
         public override IBrush? ForegroundBrush => properties.ForegroundBrush;
         public override IBrush? BackgroundBrush => properties.BackgroundBrush;
 
-        public override System.Globalization.CultureInfo? CultureInfo =>
-            properties.CultureInfo;
+        public override CultureInfo? CultureInfo =>
+            Language ?? properties.CultureInfo;
 
         public override FontFeatureCollection? FontFeatures =>
             properties.FontFeatures;
