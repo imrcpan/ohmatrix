@@ -89,7 +89,9 @@ public sealed class LogPage : Grid {
         RowDefinitions = new RowDefinitions("Auto,*");
         Children.Add(toolbar);
         TextElement.SetFontFamily(lines, Font);
-        var body = new StackPanel();
+        var body = new StackPanel {
+            Margin = new Thickness(0, 8),
+        };
         body.Children.Add(empty);
         body.Children.Add(lines);
         scroller.Content = body;
