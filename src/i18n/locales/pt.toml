@@ -694,3 +694,5 @@
 "banner.dismiss" = "Ignorar"
 "encReminder.off" = "Desativar o lembrete de criptografia"
 "encReminder.footer" = "O aviso que pede para configurar ou verificar a criptografia está oculto. Desative isto e ele volta a aparecer."
+"wayland.use" = "Usar Wayland"
+"wayland.footer" = "Se algo der errado, você pode desativar esta opção."

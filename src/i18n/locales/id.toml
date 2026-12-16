@@ -694,3 +694,5 @@
 "banner.dismiss" = "Abaikan"
 "encReminder.off" = "Matikan pengingat enkripsi"
 "encReminder.footer" = "Pemberitahuan yang meminta Anda menyiapkan atau memverifikasi enkripsi disembunyikan. Matikan opsi ini dan pengingat akan muncul lagi."
+"wayland.use" = "Gunakan Wayland"
+"wayland.footer" = "Jika terjadi masalah, Anda bisa mematikan sakelar ini."

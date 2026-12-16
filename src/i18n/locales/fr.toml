@@ -694,3 +694,5 @@
 "banner.dismiss" = "Ignorer"
 "encReminder.off" = "Désactiver le rappel de chiffrement"
 "encReminder.footer" = "L'avis qui vous demande de configurer ou de vérifier le chiffrement est masqué. Désactivez cette option pour qu'il réapparaisse."
+"wayland.use" = "Utiliser Wayland"
+"wayland.footer" = "En cas de problème, vous pouvez désactiver cette option."

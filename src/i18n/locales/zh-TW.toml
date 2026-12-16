@@ -694,3 +694,5 @@
 "banner.dismiss" = "忽略"
 "encReminder.off" = "關閉加密提醒"
 "encReminder.footer" = "詢問你設定或驗證加密的提示已隱藏。關閉此選項後會重新提醒。"
+"wayland.use" = "使用 Wayland"
+"wayland.footer" = "如果出現問題，你可以關閉這個開關。"

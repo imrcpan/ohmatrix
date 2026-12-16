@@ -694,3 +694,5 @@
 "banner.dismiss" = "無視"
 "encReminder.off" = "暗号化のリマインドをオフにする"
 "encReminder.footer" = "暗号化の設定や確認を促すお知らせは表示されません。オフにすると、再び表示されます。"
+"wayland.use" = "Wayland を使用"
+"wayland.footer" = "問題が起きたら、このスイッチをオフにしてください。"

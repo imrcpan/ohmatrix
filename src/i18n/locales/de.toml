@@ -694,3 +694,5 @@
 "banner.dismiss" = "Ignorieren"
 "encReminder.off" = "Verschlüsselungshinweis ausschalten"
 "encReminder.footer" = "Der Hinweis, der zum Einrichten oder Bestätigen der Verschlüsselung auffordert, ist ausgeblendet. Schalte dies aus, dann erscheint er wieder."
+"wayland.use" = "Wayland verwenden"
+"wayland.footer" = "Wenn etwas schiefgeht, kannst du diesen Schalter ausschalten."

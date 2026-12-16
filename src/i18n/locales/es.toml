@@ -694,3 +694,5 @@
 "banner.dismiss" = "Ignorar"
 "encReminder.off" = "Desactivar el recordatorio de cifrado"
 "encReminder.footer" = "El aviso que te pide configurar o verificar el cifrado está oculto. Desactiva esto y volverá a aparecer."
+"wayland.use" = "Usar Wayland"
+"wayland.footer" = "Si algo va mal, puedes desactivar esta opción."
