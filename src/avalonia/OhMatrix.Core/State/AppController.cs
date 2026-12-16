@@ -1514,6 +1514,20 @@ public sealed class AppController(
         SavePreferences();
     }
 
+    /// <summary>
+    /// Starts the app again, for a setting the window backend reads only before it opens; null where the platform cannot. The
+    /// preferences are written out first, so that the new process reads the one just chosen.
+    /// </summary>
+    public Func<Task>? Restart { get; set; }
+
+    /// <summary>Writes the preferences out now, for a restart that has to read them at once.</summary>
+    public Task SavePreferencesNow()
+    {
+        return preferences == null
+            ? Task.CompletedTask
+            : Quietly(() => preferences.Save(Store.Value.Prefs));
+    }
+
     /// <summary>The provider that translates now, or null when translation is off (or its provider was deleted).</summary>
     public TranslationProvider? ActiveTranslationProvider {
         get {

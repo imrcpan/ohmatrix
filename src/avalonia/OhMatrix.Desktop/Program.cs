@@ -1,5 +1,6 @@
 using Avalonia;
 using OhMatrix.Core.Platform;
+using OhMatrix.Core.Storage;
 using OhMatrix.Core.Ui.Appearance;
 using OhMatrix.Infra.Logging;
 
@@ -22,10 +23,7 @@ class Program {
         // QT_IM_MODULE, which the X11 backend counts as an input method of its own, so XIM has to be
         // asked for by name or the field takes no input method at all.
         InputMethod.EnsureXim();
-        var data = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder
-                .ApplicationData),
-            "OhMatrix");
+        var data = Data;
         var logger = new Logger(pathBase: data);
         logger.Init();
         Logger.SetDefault(logger);
@@ -33,9 +31,23 @@ class Program {
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 
+    /// <summary>The folder of the settings, the sessions and the log.</summary>
+    public static string Data => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder
+            .ApplicationData),
+        "OhMatrix");
+
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
-            .UsePlatformDetect()
-            .With(Fonts.ManagerOptions)
-            .LogToTrace();
+    {
+        var builder = AppBuilder.Configure<App>()
+            .UsePlatformDetect();
+        // UsePlatformDetect finds X11, which a Wayland session serves through XWayland. Wayland itself is asked for in the advanced
+        // settings; the backend is chosen before the settings can be read, so the file they are saved in is read here. Without a
+        // compositor to reach the backend aborts the app, and the switch that asked for it is in a window that would not open, so
+        // the window stays on X11 then.
+        if (OperatingSystem.IsLinux() && WaylandDisplay.Available() &&
+            new FilePreferencesStore(Data).ReadNow().UseWayland)
+            builder = builder.UseWayland();
+        return builder.With(Fonts.ManagerOptions).LogToTrace();
+    }
 }

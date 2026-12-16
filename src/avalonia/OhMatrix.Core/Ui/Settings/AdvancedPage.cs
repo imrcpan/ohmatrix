@@ -15,6 +15,7 @@ public sealed class AdvancedPage : Grid {
     private readonly AppController controller;
     private readonly StackPanel content = new();
     private readonly Toggle reminder = new();
+    private readonly Toggle wayland = new();
 
     private readonly Border bar = new() {
         Height = 56,
@@ -43,6 +44,14 @@ public sealed class AdvancedPage : Grid {
         reminder.Changed += on => controller.SetPreferences(p => p with {
             EncryptionReminderOff = on
         });
+        // The backend of the window is chosen before the window is opened:
+        // the app starts again to read this.
+        wayland.Changed += on => {
+            controller.SetPreferences(p => p with {
+                UseWayland = on
+            });
+            _ = controller.Restart?.Invoke() ?? Task.CompletedTask;
+        };
         Lifetime.Watch(this, controller, _ => Apply());
         Apply();
     }
@@ -66,5 +75,14 @@ public sealed class AdvancedPage : Grid {
             controller.T("encReminder.off"), reminder));
         content.Children.Add(SettingsRows.Note(c,
             controller.T("encReminder.footer")));
+        // The window through Wayland instead of X11: a switch of its own, with a
+        // note that says how to go back when the window cannot be drawn.
+        wayland.IsOn = controller.Store.Value.Prefs.UseWayland;
+        Avalonia.Automation.AutomationProperties.SetName(wayland,
+            controller.T("wayland.use"));
+        content.Children.Add(SettingsRows.Switch(c, "screen",
+            controller.T("wayland.use"), wayland));
+        content.Children.Add(SettingsRows.Note(c,
+            controller.T("wayland.footer")));
     }
 }

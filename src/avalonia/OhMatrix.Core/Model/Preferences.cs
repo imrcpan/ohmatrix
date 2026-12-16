@@ -25,6 +25,12 @@ public sealed record Preferences {
     /// <summary>The notice over the chats that asks to set up or verify the encryption is not shown; pressing its buttons turns it on, and the advanced settings turn it off.</summary>
     public bool EncryptionReminderOff { get; init; }
 
+    /// <summary>
+    /// The window is drawn through the Wayland backend instead of X11 (XWayland), which the advanced settings turn on. It is read
+    /// before the window is opened, so turning it over starts the app again.
+    /// </summary>
+    public bool UseWayland { get; init; }
+
     public bool PullToRefresh { get; init; }
 
     /// <summary>The server last signed in to, offered again on the sign-in screen.</summary>

@@ -64,7 +64,7 @@ public class App : Application {
                 var (auth, rooms, chats, media, profiles, devices, links,
                     security, verification,
                     calls, stickers, search, spaces) = Engines.Create(dir);
-                return new AppController(
+                var made = new AppController(
                     auth,
                     new FileSessionStore(dir),
                     new FilePreferencesStore(data),
@@ -93,6 +93,7 @@ public class App : Application {
                     translator,
                     translations
                 );
+                return made;
             }
 
             manager =
@@ -113,6 +114,38 @@ public class App : Application {
                 quitting = true;
                 tray?.Dispose();
                 desktop.Shutdown();
+            }
+
+            // Starts a second copy with what this one was started with. Run by the
+            // dotnet host, the first argument is the app and the host needs it; as
+            // an app of its own, it is the path of that app, which the system
+            // adds again.
+            bool StartAgain()
+            {
+                var path = Environment.ProcessPath;
+                if (path == null) {
+                    logger.Error(
+                        "The app cannot start again: its path is unknown.");
+                    return false;
+                }
+
+                var start = new System.Diagnostics.ProcessStartInfo(path) {
+                    UseShellExecute = false
+                };
+                var args = Environment.GetCommandLineArgs();
+                var own = args.Length > 0 &&
+                          string.Equals(Path.GetFullPath(args[0]),
+                              Path.GetFullPath(path),
+                              StringComparison.Ordinal);
+                foreach (var arg in args.Skip(own ? 1 : 0))
+                    start.ArgumentList.Add(arg);
+                try {
+                    System.Diagnostics.Process.Start(start)?.Dispose();
+                    return true;
+                } catch (Exception e) {
+                    logger.Unexpected("App", e);
+                    return false;
+                }
             }
 
             desktop.MainWindow = new Window {
@@ -148,6 +181,14 @@ public class App : Application {
                 if (ReferenceEquals(now, watched))
                     return;
                 watched = now;
+                // A setting of the start (the backend of the window) is read
+                // from the file before the window opens: the app starts again
+                // for it.
+                now.Restart = async () => {
+                    await now.SavePreferencesNow();
+                    if (StartAgain())
+                        Quit();
+                };
                 now.Store.Changed += _ => tray?.Labels();
             }
 

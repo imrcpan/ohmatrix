@@ -90,6 +90,8 @@ public sealed class FileSessionStore(string directory) : ISessionStore {
 
 /// <summary>The preferences in <c>preferences.json</c> of a data directory.</summary>
 public sealed class FilePreferencesStore(string directory) : IPreferencesStore {
+    private static readonly Logger logger = Logger.GetDefault();
+
     private string Path =>
         System.IO.Path.Combine(directory, "preferences.json");
 
@@ -97,6 +99,24 @@ public sealed class FilePreferencesStore(string directory) : IPreferencesStore {
     {
         return await JsonFile.Read(Path, StorageJson.Default.Preferences) ??
                new Preferences();
+    }
+
+    /// <summary>
+    /// The preferences as last saved, read at once: what has to be known before the window is opened (the backend of the window is
+    /// chosen then, and the settings cannot be asked for yet).
+    /// </summary>
+    public Preferences ReadNow()
+    {
+        try {
+            if (!File.Exists(Path))
+                return new Preferences();
+            var json = File.ReadAllText(Path);
+            return System.Text.Json.JsonSerializer.Deserialize(json,
+                StorageJson.Default.Preferences) ?? new Preferences();
+        } catch (JsonException e) {
+            logger.Exception("FilePreferencesStore", e);
+            return new Preferences();
+        }
     }
 
     public Task Save(Preferences preferences)
