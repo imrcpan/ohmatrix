@@ -6,11 +6,14 @@ A version lists what changed since the version before it.
 
 ## [1.5.0] - 2026.12.16
 
-Improve error handling for audio and video calls.
-
-## [1.4.4] - 2026.12.15
-
-- Fix inconsistent font weight in mixed non-English and English text.
+- Improve error handling for audio and video calls.
+- Fix sometimes image preview cannot exit.
+- Optimize animation speed for double-tap action in image preview.
+- Fix the marked as read for contacts which is already selected.
+- Target language message will not be translated anymore.
+- Fix login page spinner animation position abnormal.
+- Fix font glyph fallback error under JP and CJK.
+- Fix inconsistent font weight in mixed language text.
 - Fix escaping errors in font names.
 
 ## [1.4.3] - 2026.12.14
