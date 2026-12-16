@@ -144,7 +144,9 @@ public sealed class PrimaryButton : PressableButton {
 
     private readonly Spinner spinner = new() {
         Size = 22,
-        IsVisible = false
+        IsVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
     };
 
     public PrimaryButton()
