@@ -559,6 +559,8 @@ export interface CallState {
   cameraOff: boolean;
   /** The other side's camera is off (its picture is not coming), so the screen shows the person instead of a black picture. */
   remoteCameraOff: boolean;
+  /** Whether the remote video track is active, explicitly muted, or not known yet. */
+  remoteVideoState?: "on" | "off" | "unknown";
   /** I am showing my screen to the other side. */
   sharing: boolean;
   /** The other side is showing its screen (`remote` is then that screen). */

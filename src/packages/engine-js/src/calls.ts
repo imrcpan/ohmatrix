@@ -524,6 +524,7 @@ export class JsCalls implements CallsApi {
         watch.reset(Date.now());
       } catch (e) {
         console.log("call: video watch failed:", e instanceof Error ? e.message : String(e));
+        tell("unavailable");
       } finally {
         busy = false;
       }
@@ -549,8 +550,18 @@ export class JsCalls implements CallsApi {
     // The other side's screen, when it shows one, is what is on show; its camera is its other feed.
     const remoteFeeds = call.getRemoteFeeds();
     const screen = remoteFeeds.find((f) => f.purpose === SDPStreamMetadataPurpose.Screenshare);
-    const camera = remoteFeeds.find((f) => f.purpose === SDPStreamMetadataPurpose.Usermedia) ?? remoteFeeds[0];
+    const cameraFeed = remoteFeeds.find((f) => f.purpose === SDPStreamMetadataPurpose.Usermedia);
+    const camera = cameraFeed ?? remoteFeeds[0];
     const remote = (screen ?? camera)?.stream;
+    const cameraTracks = cameraFeed?.stream.getVideoTracks() ?? [];
+    const remoteVideoState =
+      cameraTracks.length > 0 && cameraFeed?.isVideoMuted()
+        ? "off"
+        : !call.hasRemoteUserMediaVideoTrack || !cameraTracks.length
+          ? "unknown"
+          : cameraTracks.some((track) => track.readyState !== "ended" && !track.muted)
+            ? "on"
+            : "unknown";
     const local = call.getLocalFeeds().find((f) => f.purpose === SDPStreamMetadataPurpose.Usermedia)?.stream ?? call.getLocalFeeds()[0]?.stream;
     const phase = phaseOf(call.state);
     return {
@@ -563,7 +574,8 @@ export class JsCalls implements CallsApi {
       ...(prev?.endReason ? { endReason: prev.endReason } : {}),
       muted: call.isMicrophoneMuted(),
       cameraOff: call.isLocalVideoMuted() || !call.hasLocalUserMediaVideoTrack,
-      remoteCameraOff: !camera || camera.isVideoMuted() || !call.hasRemoteUserMediaVideoTrack,
+      remoteCameraOff: remoteVideoState === "off",
+      remoteVideoState,
       sharing: call.isScreensharing(),
       remoteSharing: !!screen,
       poor: this.poor.has(call.callId),

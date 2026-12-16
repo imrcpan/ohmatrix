@@ -33,6 +33,9 @@ export interface RtcTransceiver {
 export interface RtcTrack {
   kind: string;
   enabled: boolean;
+  muted?: boolean;
+  readyState?: string;
+  addEventListener?(name: string, cb: () => void): void;
   stop(): void;
 }
 
@@ -127,6 +130,7 @@ export function webrtcCalls(load: () => RtcLib, newId: () => string, audio?: Cal
   // How many times the devices were stopped: a start that comes back after that stops its own stream.
   let generation = 0;
   let remote: RtcStream | null = null;
+  const watchedRemoteTracks = new WeakSet<object>();
   let onSpeaker = false;
   // The engine's: told whenever the streams change (the other side's picture arrives, the camera goes off), so the screen shows it.
   let onChange: () => void = () => {};
@@ -156,18 +160,19 @@ export function webrtcCalls(load: () => RtcLib, newId: () => string, audio?: Cal
       // The other side's picture and sound: the first stream that comes.
       pc.addEventListener("track", (e: { streams?: RtcStream[]; track?: RtcTrack }) => {
         trace("track", e.track?.kind ?? "?", "streams:", e.streams?.length ?? 0);
+        if (e.track && !watchedRemoteTracks.has(e.track)) {
+          watchedRemoteTracks.add(e.track);
+          for (const name of ["mute", "unmute", "ended"]) e.track.addEventListener?.(name, () => onChange());
+        }
         let s = e.streams?.[0];
         if (!s && e.track) {
           // The other side named no stream: its tracks are gathered into one of ours.
           if (!remote) remote = new (rtc().MediaStream)([e.track]);
           else remote.addTrack(e.track);
           s = remote;
-          onChange();
         }
-        if (s && s !== remote) {
-          remote = s;
-          onChange();
-        }
+        if (s && s !== remote) remote = s;
+        onChange();
       });
       const peer: Wrapped = {
         connection: pc,
@@ -284,6 +289,11 @@ export function webrtcCalls(load: () => RtcLib, newId: () => string, audio?: Cal
         }
       : {}),
     streams: () => ({ ...(remote ? { remote } : {}), ...(local ? { local } : {}) }),
+    remoteVideoState: () => {
+      const tracks = remote?.getVideoTracks() ?? [];
+      if (!tracks.length) return "unknown";
+      return tracks.some((track) => track.readyState !== "ended" && !track.muted) ? "on" : "unknown";
+    },
     onStreams: (cb) => void (onChange = cb),
   };
 }

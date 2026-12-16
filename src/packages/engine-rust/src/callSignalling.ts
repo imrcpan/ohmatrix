@@ -137,6 +137,8 @@ export interface CallInfo {
   connectedAt?: number;
   muted: boolean;
   cameraOff: boolean;
+  /** The other side said its video camera is on (or this video call has no camera metadata yet). */
+  remoteCameraOn: boolean | null;
   /** The ICE connection dropped and has not come back. */
   poor: boolean;
   /** The picture is not coming through: another video codec is being tried, or none is left (see `CallState.videoNotice`). */
@@ -183,8 +185,6 @@ interface Live {
   inviteLifetime: number;
   /** An offer of mine is out and not answered yet (a second one waits, and an offer of theirs that crosses it is settled by who is polite). */
   makingOffer: boolean;
-  /** The other side said, with the call, that its camera was on (from the stream metadata it sent with its invitation or answer). */
-  remoteCameraOn: boolean;
   /** The watch of the video: stops it. */
   stopWatch: (() => void) | null;
   /** Video codecs that were tried and moved no picture, by direction. */
@@ -207,13 +207,14 @@ interface Live {
   remoteUfrags: RemoteIceUfrags;
 }
 
-/** Whether the stream metadata of an event says that the other side's camera is on (a user-media stream whose video is not muted). */
-function cameraOnIn(content: Record<string, unknown>): boolean {
+/** The other side's camera state from stream metadata, or unknown when older clients omit it. */
+function cameraOnIn(content: Record<string, unknown>): boolean | null {
   const meta = content["org.matrix.msc3077.sdp_stream_metadata"];
-  if (!meta || typeof meta !== "object") return false;
-  return Object.values(meta as Record<string, { purpose?: string; video_muted?: boolean }>).some(
-    (m) => m?.purpose === "m.usermedia" && m.video_muted === false,
-  );
+  if (!meta || typeof meta !== "object") return null;
+  const streams = Object.values(meta as Record<string, { purpose?: string; video_muted?: boolean }>);
+  const camera = streams.filter((stream) => stream?.purpose === "m.usermedia");
+  if (!camera.length || camera.some((stream) => typeof stream.video_muted !== "boolean")) return null;
+  return camera.some((stream) => stream.video_muted === false);
 }
 
 /** Whether a value of an event is a description this side can set (an offer or an answer with its SDP). */
@@ -264,8 +265,8 @@ const WATCH_MS = 1000;
 const OFFER_TIMEOUT_MS = 10_000;
 /** How long the handling of a negotiation of the other side may take before it is given up. */
 const NEGOTIATE_TIMEOUT_MS = 8000;
-/** A picture that never came is looked for only in this time after the call was connected: a camera turned off later is not a stall. */
-const FIRST_PICTURE_MS = 15_000;
+/** How long missing video statistics are tolerated before the screen reports video unavailable. */
+const VIDEO_STATS_TIMEOUT_MS = 10_000;
 /** A failure that repeats (the picture looked at and the connection going) is written again to the log after this long. */
 const REPEAT_LOG_MS = 10_000;
 
@@ -592,6 +593,7 @@ export class CallSignalling {
         phase: "ringing",
         muted: false,
         cameraOff: !video,
+        remoteCameraOn: video ? null : false,
         poor: false,
         issues: 0,
         turn: "unknown",
@@ -609,7 +611,6 @@ export class CallSignalling {
       offer: null,
       inviteLifetime: INVITE_LIFETIME_MS,
       makingOffer: false,
-      remoteCameraOn: false,
       stopWatch: null,
       failedSend: new Set(),
       failedReceive: new Set(),
@@ -852,14 +853,15 @@ export class CallSignalling {
    * Watches the picture of a connected call, a second at a time. A camera that is on here and a picture that does not leave, or one that is
    * on there and never arrives, is a video codec that does not work on one of the two devices (listed, but with no working encoder). The
    * codec is put last and the call is offered again with the next one; each is tried once. A camera turned off by the other side later is
-   * not looked at (this side is not told of it), only the first seconds of the call are.
+   * not looked at once its stream metadata says the camera is off.
    */
   private watchVideo(c: Live) {
     const peer = c.peer;
-    if (c.stopWatch || !peer?.videoBytes || !peer.descriptions || !c.info.video) return;
+    if (c.stopWatch || !c.info.video) return;
+    if (!peer?.videoBytes || !peer.descriptions) return;
     const watch = new VideoWatch();
-    const startedAt = this.t.now();
-    let everReceived = false;
+    let missingStatsSince: number | null = null;
+    let missingStatsReported = false;
     let cancel: (() => void) | null = null;
     let stopped = false;
     /** After a codec was changed: what the picture that was missing has moved so far, to see it move again. */
@@ -873,8 +875,16 @@ export class CallSignalling {
           return;
         }
         const bytes = await peer.videoBytes!();
-        if (bytes && !stopped) {
-          if (bytes.received > 0) everReceived = true;
+        if (!bytes && !stopped) {
+          missingStatsSince ??= this.t.now();
+          if (!missingStatsReported && this.t.now() - missingStatsSince >= VIDEO_STATS_TIMEOUT_MS) {
+            missingStatsReported = true;
+            this.fail(c, "video statistics", new Error("video statistics are unavailable"));
+            this.notice(c, "unavailable");
+          }
+        } else if (bytes && !stopped) {
+          missingStatsSince = null;
+          missingStatsReported = false;
           // The picture that was missing is moving: the person is told no more.
           if (waitingFor && bytes[waitingFor.dir] > waitingFor.bytes && c.info.videoNotice === "switching") {
             delete c.info.videoNotice;
@@ -886,7 +896,7 @@ export class CallSignalling {
             sentBytes: bytes.sent,
             receivedBytes: bytes.received,
             sending: !c.info.cameraOff,
-            receiving: c.remoteCameraOn && !everReceived && this.t.now() - startedAt < FIRST_PICTURE_MS,
+            receiving: c.info.remoteCameraOn === true,
           });
           if (verdict !== "ok") {
             const changed = await this.changeCodec(c, verdict, bytes.sendingCodec, watch);
@@ -895,8 +905,9 @@ export class CallSignalling {
           }
         }
       } catch (err) {
-        // The connection is going away: the next look finds out what it is, and this one is not lost.
+        // The connection is going away: keep the failure visible while the call remains on screen.
         this.fail(c, "watch the picture", err);
+        this.notice(c, "unavailable");
       }
       if (!stopped) cancel = this.t.later(() => void tick(), WATCH_MS);
     };
@@ -981,6 +992,11 @@ export class CallSignalling {
   }
 
   private queueNegotiation(c: Live, content: Record<string, unknown>): Promise<void> {
+    const cameraOn = cameraOnIn(content);
+    if (cameraOn != null && cameraOn !== c.info.remoteCameraOn) {
+      c.info.remoteCameraOn = cameraOn;
+      this.emit();
+    }
     return new Promise((resolve) => {
       c.negotiationQueue.push({ content, resolve });
       this.drainNegotiations(c);
@@ -1124,7 +1140,7 @@ export class CallSignalling {
       next.offer = offer;
       next.remoteParty = inviteParty;
       next.remoteUfrags = remoteIceUfrags(offer.sdp);
-      next.remoteCameraOn = cameraOnIn(e.content);
+      next.info.remoteCameraOn = cameraOnIn(e.content);
       next.inviteLifetime = lifetime;
       this.call = next;
       // The call stops ringing when its lifetime has gone by (less the time it took to arrive).
@@ -1171,7 +1187,7 @@ export class CallSignalling {
       }
       c.remoteParty = answerParty;
       c.pendingRemote = c.pendingRemote.filter((candidate) => candidate.partyId === answerParty);
-      c.remoteCameraOn = cameraOnIn(e.content);
+      c.info.remoteCameraOn = cameraOnIn(e.content);
       c.stopTimer?.();
       c.stopTimer = null;
       c.info.phase = "connecting";

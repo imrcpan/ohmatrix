@@ -12,6 +12,8 @@ export interface CallPlatform {
   media: Media;
   /** The other side's and my own streams, for the screen to play: opaque to the engine. */
   streams(): { remote?: unknown; local?: unknown };
+  /** State of the remote video track, when one is present. Unknown means there is not enough track-level information yet. */
+  remoteVideoState?(): "on" | "off" | "unknown";
   /** Whether the sound is on the loudspeaker now, and a change to it; absent where the platform has no choice. */
   speaker?: { get(): boolean; set(on: boolean): void };
   /** Called when the streams change (the other side's picture arrives). */
@@ -198,6 +200,8 @@ export class RustCalls implements CallsApi {
     const now = this.signalling.current;
     if (!now || now.callId !== info.callId) return;
     const streams = now.phase === "ended" ? {} : (this.platform?.streams() ?? {});
+    const remoteVideoState =
+      !now.video || now.remoteCameraOn === false ? "off" : now.remoteCameraOn === true ? (this.platform?.remoteVideoState?.() ?? "unknown") : "unknown";
     const state: CallState = {
       id: now.callId,
       roomId: now.roomId,
@@ -208,7 +212,8 @@ export class RustCalls implements CallsApi {
       ...(now.endReason ? { endReason: REASON[now.endReason] } : {}),
       muted: now.muted,
       cameraOff: now.cameraOff,
-      remoteCameraOff: !now.video || !streams.remote,
+      remoteCameraOff: remoteVideoState === "off",
+      remoteVideoState,
       sharing: false,
       remoteSharing: false,
       poor: now.poor,
