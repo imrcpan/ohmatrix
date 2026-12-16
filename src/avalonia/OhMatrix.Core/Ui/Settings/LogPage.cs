@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -23,8 +24,11 @@ public sealed class LogPage : Grid {
 
     private static readonly Logger logger = Logger.GetDefault();
 
-    // The lines are monospaced: the panel says so once, and the lines take
-    // it from it, as thousands of lines are not each told to follow the font.
+    // The lines are monospaced, in a font kept with the app: the log is read for its columns, so it is the same whatever font the person
+    // chose in the settings, and the same on every system.
+    internal static readonly FontFamily Font =
+        new("avares://OhMatrix.Core/Assets/CascadiaMono.ttf#Cascadia Mono");
+
     private readonly StackPanel lines = new();
     private readonly ScrollViewer scroller = new();
     private readonly TextBlock empty = new();
@@ -84,7 +88,7 @@ public sealed class LogPage : Grid {
         toolbar.Child = bar;
         RowDefinitions = new RowDefinitions("Auto,*");
         Children.Add(toolbar);
-        Fonts.Code(lines);
+        TextElement.SetFontFamily(lines, Font);
         var body = new StackPanel();
         body.Children.Add(empty);
         body.Children.Add(lines);

@@ -2439,12 +2439,11 @@ public partial class ChatPaneTests {
 
     [AvaloniaFact]
     public async Task
-        The_log_lines_follow_the_mono_font_without_being_made_again()
+        The_log_lines_take_the_font_of_the_app_whatever_is_chosen()
     {
         var (_, controller, _, _) = await Open("light", 1000);
-        var (one, two) = ScriptFontTests.Installed() is var (wide, narrow)
-            ? (wide.Concat(narrow).First(), wide.Concat(narrow).Skip(1).First())
-            : default;
+        var (wide, narrow) = ScriptFontTests.Installed();
+        var other = wide.Concat(narrow).First();
         logger.ClearLog();
         var page = new LogPage(controller);
         var host = new Window {
@@ -2461,21 +2460,28 @@ public partial class ChatPaneTests {
             var rows = page.GetVisualDescendants()
                 .OfType<SelectableTextBlock>().ToList();
             Assert.Equal(2, rows.Count);
-            foreach (var font in new[] {
-                         one, two, one
-                     }) {
-                controller.SetPreferences(p => p with {
-                    MonoFont = font
-                });
-                host.UpdateLayout();
-                foreach (var row in rows)
-                    Assert.All(ScriptFontTests.Letters(row.TextLayout)
-                            .Where(l => char.IsLetter(l.Letter)),
-                        l => Assert.Equal(ScriptFontTests.Drawn(font), l.Font));
-                // The page was not made again: the lines are the same ones.
-                Assert.Equal(rows, page.GetVisualDescendants()
-                    .OfType<SelectableTextBlock>().ToList());
+            foreach (var row in rows) {
+                Assert.Equal(LogPage.Font, row.FontFamily);
+                Assert.All(ScriptFontTests.Letters(row.TextLayout)
+                        .Where(l => char.IsLetter(l.Letter)),
+                    l => Assert.Equal("Cascadia Mono", l.Font));
             }
+
+            // Another font in the settings changes nothing on this page.
+            controller.SetPreferences(p => p with {
+                MonoFont = other
+            });
+            host.UpdateLayout();
+            foreach (var row in rows) {
+                Assert.Equal(LogPage.Font, row.FontFamily);
+                Assert.All(ScriptFontTests.Letters(row.TextLayout)
+                        .Where(l => char.IsLetter(l.Letter)),
+                    l => Assert.Equal("Cascadia Mono", l.Font));
+            }
+
+            // The page was not made again: the lines are the same ones.
+            Assert.Equal(rows, page.GetVisualDescendants()
+                .OfType<SelectableTextBlock>().ToList());
         } finally {
             controller.SetPreferences(p => p with {
                 MonoFont = null

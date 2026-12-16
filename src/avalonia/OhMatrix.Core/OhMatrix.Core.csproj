@@ -22,6 +22,11 @@
         <EmbeddedResource Include="Assets/EmojiCute/*.png" LogicalName="emoji-cute/%(Filename)%(Extension)" />
     </ItemGroup>
 
+    <!-- The font of the log, kept with the app so that it looks the same whatever the person's fonts. -->
+    <ItemGroup>
+        <AvaloniaResource Include="Assets/CascadiaMono.ttf" />
+    </ItemGroup>
+
     <!-- The tests reach what is internal, such as the text wrappers of the screens. -->
     <ItemGroup>
         <InternalsVisibleTo Include="OhMatrix.Tests" />
