@@ -1,4 +1,5 @@
 using Avalonia;
+using OhMatrix.Core.Platform;
 using OhMatrix.Core.Ui.Appearance;
 using OhMatrix.Infra.Logging;
 
@@ -17,6 +18,10 @@ class Program {
     [STAThread]
     public static void Main(string[] args)
     {
+        // Before the toolkit reads the variables of an input method: fcitx sets GTK_IM_MODULE and
+        // QT_IM_MODULE, which the X11 backend counts as an input method of its own, so XIM has to be
+        // asked for by name or the field takes no input method at all.
+        InputMethod.EnsureXim();
         var data = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder
                 .ApplicationData),
