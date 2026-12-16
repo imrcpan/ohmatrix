@@ -12,13 +12,25 @@ type Stream = { toURL(): string };
  * by `load` the first time something is drawn, which is after a call has started: the app itself starts without touching the native module.
  */
 export function streamRendererFrom(load: () => RtcViewLib) {
-  return (props: { stream: unknown; muted?: boolean; mirror?: boolean; fit?: "cover" | "contain" }): ReactElement | null => {
+  return (props: {
+    stream: unknown;
+    muted?: boolean;
+    mirror?: boolean;
+    fit?: "cover" | "contain";
+    onVideoReady?: () => void;
+    onVideoBlack?: () => void;
+    onVideoStalled?: () => void;
+    onVideoError?: () => void;
+  }): ReactElement | null => {
     const stream = props.stream as Stream | undefined;
     if (!stream) return null;
     return createElement(load().RTCView as never, {
       streamURL: stream.toURL(),
       objectFit: props.fit ?? "cover",
       mirror: !!props.mirror,
+      onDimensionsChange: (event: { nativeEvent: { width: number; height: number } }) => {
+        if (event.nativeEvent.width > 0 && event.nativeEvent.height > 0) props.onVideoReady?.();
+      },
       style: { width: "100%", height: "100%" },
     });
   };
