@@ -47,6 +47,16 @@ public sealed class CallScreen : Grid {
         HorizontalAlignment = HorizontalAlignment.Center,
     };
 
+    private readonly TextBlock videoStatus = new() {
+        FontSize = 13,
+        Foreground = Brushes.White,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        TextAlignment = TextAlignment.Center,
+        TextWrapping = TextWrapping.Wrap,
+        MaxWidth = 360,
+        IsVisible = false,
+    };
+
     private static readonly Color Warning = Color.Parse("#E8A33D");
 
     /// <summary>The homeserver gave no relay server, and that is what the call needs.</summary>
@@ -112,7 +122,11 @@ public sealed class CallScreen : Grid {
 
     private WriteableBitmap? localPicture;
     private WriteableBitmap? picture;
-    private bool pictureShown;
+    private DateTimeOffset? lastRemoteFrameAt;
+    private DateTimeOffset? videoExpectedAt;
+    private DateTimeOffset? remoteBlankSince;
+    private DateTimeOffset? videoConnectedAt;
+    private string? videoCall;
     private readonly Grid full = new();
 
     private readonly Border mini = new() {
@@ -166,6 +180,7 @@ public sealed class CallScreen : Grid {
         middle.Children.Add(avatarHolder);
         middle.Children.Add(name);
         middle.Children.Add(status);
+        middle.Children.Add(videoStatus);
         middle.Children.Add(relayNote);
         middle.Children.Add(issueNote);
         full.Children.Add(remote);
@@ -229,7 +244,8 @@ public sealed class CallScreen : Grid {
                 $"{controller.T("call.microphone")}: {d.Label}",
                 () => controller.UseCallDevice(false, d.Id),
                 Checked: d.Current));
-        if (controller.Store.Value.Call is { Video: true }) {
+        var call = controller.Store.Value.Call;
+        if (call != null && call.Video) {
             foreach (var d in devices.Cameras)
                 items.Add(new MenuItem(
                     $"{controller.T("call.camera")}: {d.Label}",
@@ -308,6 +324,53 @@ public sealed class CallScreen : Grid {
         return bitmap;
     }
 
+    private static bool IsBlankFrame(IntPtr data, int width, int height)
+    {
+        if (data == IntPtr.Zero || width <= 0 || height <= 0)
+            return false;
+        const int side = 12;
+        const int dark = 12;
+        var total = side * side;
+        var nearBlack = 0;
+        double red = 0;
+        double green = 0;
+        double blue = 0;
+        double luminance = 0;
+        double luminanceSquared = 0;
+        unsafe {
+            var pixels = (byte*)data;
+            for (var y = 0; y < side; y++)
+            for (var x = 0; x < side; x++) {
+                var px = (2 * x + 1) * width / (2 * side);
+                var py = (2 * y + 1) * height / (2 * side);
+                var i = (py * width + px) * 4;
+                var b = pixels[i];
+                var g = pixels[i + 1];
+                var r = pixels[i + 2];
+                if (r <= dark && g <= dark && b <= dark)
+                    nearBlack++;
+                red += r;
+                green += g;
+                blue += b;
+                var yValue = (r + g + b) / 3d;
+                luminance += yValue;
+                luminanceSquared += yValue * yValue;
+            }
+        }
+
+        if (nearBlack >= total * 99 / 100)
+            return true;
+        var average = luminance / total;
+        var variance = luminanceSquared / total - average * average;
+        var redAverage = red / total;
+        var greenAverage = green / total;
+        var blueAverage = blue / total;
+        var channelSpread =
+            Math.Max(redAverage, Math.Max(greenAverage, blueAverage)) -
+            Math.Min(redAverage, Math.Min(greenAverage, blueAverage));
+        return average < 112 && variance < 16 && channelSpread < 5;
+    }
+
     /// <summary>Copies the newest picture of the other side into the bitmap shown behind the buttons.</summary>
     public void TakeFrame()
     {
@@ -317,32 +380,105 @@ public sealed class CallScreen : Grid {
                 local.Source = localPicture;
             }))
             local.InvalidateVisual();
-        localFrame.IsVisible = localPicture != null &&
-                               controller.Store.Value.Call is
-                                   { CameraOff: false };
-        if (!controller.TakeCallFrame((data, width, height) => {
-                if (picture == null || picture.PixelSize.Width != width
-                                    || picture.PixelSize.Height != height) {
-                    picture = new WriteableBitmap(new PixelSize(width, height),
-                        new Vector(96, 96),
-                        PixelFormat.Bgra8888, AlphaFormat.Opaque);
-                    remote.Source = picture;
-                }
+        var call = controller.Store.Value.Call;
+        localFrame.IsVisible = localPicture != null && call != null &&
+                               !call.CameraOff;
+        var received = controller.TakeCallFrame((data, width, height) => {
+            if (picture == null || picture.PixelSize.Width != width
+                                || picture.PixelSize.Height != height) {
+                picture = new WriteableBitmap(new PixelSize(width, height),
+                    new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Opaque);
+                remote.Source = picture;
+            }
 
-                using var frame = picture.Lock();
-                unsafe {
-                    for (var y = 0; y < height; y++)
-                        Buffer.MemoryCopy((byte*)data + y * width * 4,
-                            (byte*)frame.Address + y * frame.RowBytes,
-                            frame.RowBytes, width * 4);
-                }
+            var now = time.GetUtcNow();
+            var wasBlack = remoteBlankSince != null;
+            if (IsBlankFrame(data, width, height)) {
+                remoteBlankSince ??= now;
+                videoConnectedAt = null;
+            } else {
+                remoteBlankSince = null;
+                if (lastRemoteFrameAt == null ||
+                    now - lastRemoteFrameAt.Value > TimeSpan.FromSeconds(3) ||
+                    wasBlack)
+                    videoConnectedAt = now;
+            }
 
-                pictureShown = true;
-            }))
+            lastRemoteFrameAt = now;
+
+            using var frame = picture.Lock();
+            unsafe {
+                for (var y = 0; y < height; y++)
+                    Buffer.MemoryCopy((byte*)data + y * width * 4,
+                        (byte*)frame.Address + y * frame.RowBytes,
+                        frame.RowBytes, width * 4);
+            }
+        });
+        if (received)
+            remote.InvalidateVisual();
+        UpdateVideoPresentation(controller.Store.Value.Call);
+    }
+
+    private void UpdateVideoPresentation(CallInfo? call)
+    {
+        if (call == null || !call.Video ||
+            call.Phase != CallPhase.Connected) {
+            lastRemoteFrameAt = null;
+            videoExpectedAt = null;
+            remoteBlankSince = null;
+            videoConnectedAt = null;
+            remote.IsVisible = false;
+            avatarHolder.IsVisible = true;
+            middle.IsVisible = true;
+            videoStatus.IsVisible = false;
             return;
-        remote.InvalidateVisual();
-        remote.IsVisible = pictureShown;
-        middle.IsVisible = !pictureShown;
+        }
+
+        if (call.RemoteCameraOff) {
+            lastRemoteFrameAt = null;
+            videoExpectedAt = null;
+            remoteBlankSince = null;
+            videoConnectedAt = null;
+            remote.IsVisible = false;
+            avatarHolder.IsVisible = true;
+            middle.IsVisible = true;
+            videoStatus.IsVisible = true;
+            videoStatus.Text = controller.T("call.video.cameraOff");
+            return;
+        }
+
+        var now = time.GetUtcNow();
+        videoExpectedAt ??= now;
+        var age = lastRemoteFrameAt != null
+            ? now - lastRemoteFrameAt.Value
+            : now - videoExpectedAt.Value;
+        var fresh = lastRemoteFrameAt != null &&
+                    age <= TimeSpan.FromSeconds(3);
+        if (!fresh)
+            videoConnectedAt = null;
+        var blackPending = remoteBlankSince != null && fresh;
+        var black = remoteBlankSince != null && fresh &&
+                    now - remoteBlankSince.Value >= TimeSpan.FromSeconds(1.5);
+        var unavailable = black || (lastRemoteFrameAt != null
+            ? !fresh
+            : age >= TimeSpan.FromSeconds(10));
+        var showPicture = fresh && !black;
+        remote.IsVisible = showPicture;
+        avatarHolder.IsVisible = !showPicture;
+        middle.IsVisible = true;
+        var showConnected = showPicture && videoConnectedAt != null &&
+                            now - videoConnectedAt.Value <
+                            TimeSpan.FromSeconds(3);
+        videoStatus.IsVisible = blackPending || !showPicture || showConnected;
+        if (videoStatus.IsVisible)
+            videoStatus.Text = controller.T(unavailable
+                ? "call.video.unavailable"
+                : blackPending
+                    ? "call.video.waiting"
+                    : showPicture
+                        ? "call.video.connected"
+                        : "call.video.waiting");
     }
 
 
@@ -442,9 +578,31 @@ public sealed class CallScreen : Grid {
             clock.Stop();
             frames.Stop();
             remote.IsVisible = false;
+            avatarHolder.IsVisible = true;
+            middle.IsVisible = true;
+            videoStatus.IsVisible = false;
+            lastRemoteFrameAt = null;
+            videoExpectedAt = null;
+            remoteBlankSince = null;
+            videoConnectedAt = null;
+            videoCall = null;
+            remote.Source = null;
+            picture?.Dispose();
+            picture = null;
             shownRoom = null;
             Buttons = new Dictionary<string, Border>();
             return;
+        }
+
+        if (videoCall != call.CallId) {
+            videoCall = call.CallId;
+            lastRemoteFrameAt = null;
+            videoExpectedAt = null;
+            remoteBlankSince = null;
+            videoConnectedAt = null;
+            remote.Source = null;
+            picture?.Dispose();
+            picture = null;
         }
 
         if (call.Phase == CallPhase.Connected)
@@ -452,16 +610,16 @@ public sealed class CallScreen : Grid {
         else
             clock.Stop();
         // A video call shows the other side's picture behind the name and buttons once it arrives.
-        if (call is { Video: true, Phase: CallPhase.Connected })
+        if (call.Video && call.Phase == CallPhase.Connected)
             frames.Start();
         else {
             frames.Stop();
-            pictureShown = false;
             remote.IsVisible = false;
-            middle.IsVisible = true;
             localFrame.IsVisible = false;
             localPicture = null;
         }
+
+        UpdateVideoPresentation(call);
 
         var room = s.Rooms.FirstOrDefault(r => r.Id == call.RoomId);
         var who = room?.Name ?? call.Peer;
@@ -492,7 +650,9 @@ public sealed class CallScreen : Grid {
         full.IsVisible = !small;
         mini.IsVisible = small;
         miniName.Text = who;
-        miniStatus.Text = status.Text;
+        miniStatus.Text = videoStatus.IsVisible
+            ? $"{videoStatus.Text} · {status.Text}"
+            : status.Text;
         if (shownRoom != call.RoomId) {
             shownRoom = call.RoomId;
             var avatar = new Avatar(call.RoomId, who, 128);
