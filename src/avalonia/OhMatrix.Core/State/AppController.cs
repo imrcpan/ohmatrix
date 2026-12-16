@@ -49,6 +49,11 @@ public sealed class AppController(
     private IChatSession? chat;
     private int chatOpening;
 
+    /// <summary>The room of the open chat, and the activity time of its newest message read already.</summary>
+    private string? readRoom;
+
+    private long readUpto;
+
     public Store<AppState> Store { get; } = new(new AppState());
 
     /// <summary>The pictures of rooms and people.</summary>
@@ -1360,7 +1365,8 @@ public sealed class AppController(
                     Store.Update(s => s with {
                         Timeline = items,
                         TimelineReady = true,
-                        Rooms = WithPreview(s.Rooms, roomId, items),
+                        Rooms = WithRead(
+                            WithPreview(s.Rooms, roomId, items), roomId),
                     });
             });
             session.TypingChanged += names => Post(() => {
@@ -1375,11 +1381,46 @@ public sealed class AppController(
                 TimelineReady = true,
                 Rooms = WithRead(WithPreview(s.Rooms, roomId, now), roomId),
             });
+            readRoom = roomId;
+            readUpto = now.Count > 0 ? now[^1].Ts : 0;
             _ = Quietly(session.MarkRead);
         } catch (Exception e) {
             logger.Exception("AppController", e);
             // The chat stays empty; choosing it again tries again.
         }
+    }
+
+    /// <summary>
+    /// The chat that is open stays read as messages come: its row is cleared at once, as when the room was chosen, and the receipt is sent
+    /// when the list has an activity time newer than the one read already.
+    /// </summary>
+    private void KeepOpenChatRead()
+    {
+        var roomId = readRoom;
+        var session = chat;
+        if (roomId == null || session == null)
+            return;
+        var row = Store.Value.Rooms.FirstOrDefault(r => r.Id == roomId);
+        if (row == null || (row.UnreadCount == 0 && !row.MarkedUnread))
+            return;
+        Store.Update(s => s with {
+            Rooms = WithRead(s.Rooms, roomId)
+        });
+        if (row.LastActivityTs <= readUpto)
+            return;
+        var upto = row.LastActivityTs;
+        readUpto = upto;
+        _ = MarkOpenChatRead(session, roomId, upto);
+    }
+
+    /// <summary>The receipt of the open chat; a failure is logged, and the next update of the list tries again.</summary>
+    private async Task MarkOpenChatRead(IChatSession session, string roomId,
+        long upto)
+    {
+        if (await Quietly(session.MarkRead))
+            return;
+        if (readRoom == roomId && readUpto == upto)
+            readUpto = 0;
     }
 
     /// <summary>
@@ -1454,6 +1495,8 @@ public sealed class AppController(
         chat?.Dispose();
         typingSent = false;
         chat = null;
+        readRoom = null;
+        readUpto = 0;
     }
 
     /// <summary>Changes the preferences and keeps them.</summary>
@@ -1745,6 +1788,7 @@ public sealed class AppController(
                     Rooms = Order(list)
                 });
                 Announce(before, Store.Value.Rooms);
+                KeepOpenChatRead();
                 if (Store.Value is
                     { SyncState: SyncState.Syncing, RoomsSettled: false })
                     Settle(false);

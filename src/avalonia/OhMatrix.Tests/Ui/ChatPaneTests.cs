@@ -133,6 +133,7 @@ public partial class ChatPaneTests {
         }
 
         public readonly List<string> Mentioned = [];
+        public int Reads;
 
         public Task Send(string text, string? replyToEventId = null,
             IReadOnlyList<string>? mentions = null)
@@ -172,6 +173,7 @@ public partial class ChatPaneTests {
 
         public Task MarkRead()
         {
+            Reads++;
             return Task.CompletedTask;
         }
 
@@ -1118,6 +1120,44 @@ public partial class ChatPaneTests {
         Assert.True(controller.Store.Value.TimelineReady);
         Assert.Single(engine.Opened);
         Save(window, "light");
+    }
+
+    [AvaloniaFact]
+    public async Task A_message_that_comes_to_the_open_chat_is_read_at_once()
+    {
+        var (_, controller, engine, _) = await Open("light", 1000);
+        controller.SelectRoom("!g");
+        await RoomsArrive();
+        var chat = engine.Opened.Last();
+        // Choosing the room marks it read.
+        Assert.Equal(1, chat.Reads);
+
+        engine.Push(new RoomSummary {
+            Id = "!g",
+            Name = "Demo team",
+            MemberCount = 4,
+            LastActivityTs = Now + 1000,
+            UnreadCount = 1,
+        });
+        await RoomsArrive();
+        var row = controller.Store.Value.Rooms.First(r => r.Id == "!g");
+        Assert.Equal(0, row.UnreadCount);
+        // The row was cleared and the receipt sent.
+        Assert.Equal(2, chat.Reads);
+
+        // The same message in the list again: the row is still cleared,
+        // but no second receipt goes.
+        engine.Push(new RoomSummary {
+            Id = "!g",
+            Name = "Demo team",
+            MemberCount = 4,
+            LastActivityTs = Now + 1000,
+            UnreadCount = 1,
+        });
+        await RoomsArrive();
+        row = controller.Store.Value.Rooms.First(r => r.Id == "!g");
+        Assert.Equal(0, row.UnreadCount);
+        Assert.Equal(2, chat.Reads);
     }
 
     [AvaloniaFact]
