@@ -34,6 +34,7 @@ import { userOfLink } from "./userLink.js";
 import { CustomEmoji } from "./CustomEmoji.js";
 import { cacheTranslation, cachedTranslation } from "./translationCache.js";
 import { translateMessage, TranslationCorsError } from "./translateMessage.js";
+import { isInLanguage } from "./messageLanguage.js";
 
 const AVATAR = 32;
 /** A bubble is never wider than this (layout px): in a wide window (landscape, a desktop) 78% of the chat would be a line too long to read. */
@@ -99,6 +100,13 @@ export function MessageRow(props: {
     const target = lang ?? prefs.translationTargetLanguage;
     if (!target) {
       if (!auto) setPickingLang(true);
+      return;
+    }
+    // Asked of the message every time, never kept: one already written in the target language is not sent to the provider, and
+    // shows no wait for a translation that would come back the same.
+    if (isInLanguage(c.body, target)) {
+      setTranslation(null);
+      if (!auto) notice.show(t("translation.same"));
       return;
     }
     if (auto) {
