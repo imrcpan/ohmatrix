@@ -15,6 +15,8 @@ A version lists what changed since the version before it.
 - Fix font glyph fallback error under JP and CJK.
 - Fix inconsistent font weight in mixed language text.
 - Fix escaping errors in font names.
+- Auto complete input method env value under X11.
+- Support Wayland, use native Wayland when checked.
 
 ## [1.4.3] - 2026.12.14
 
