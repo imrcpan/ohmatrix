@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Modal, PanResponder, Pressable, Text, View } from "react-native";
 import type { CallDevice, CallEndReason, CallState } from "@ohmatrix/core";
 import {
@@ -145,6 +145,132 @@ function useCallStatus(call: CallState): string {
   return call.phase === "ringing" ? t("call.calling") : t("call.connecting");
 }
 
+type CallVideoNotice = "waiting" | "connected" | "switching" | "unavailable" | "cameraOff";
+
+/** Reports whether the remote video renderer has produced a picture for this call. */
+function useCallVideoNotice(call: CallState) {
+  const cameraOff = call.phase === "connected" && call.video && (call.remoteCameraOff || call.remoteVideoState === "off") && !call.remoteSharing;
+  const expected = call.phase === "connected" && (call.video || call.remoteSharing);
+  const [ready, setReady] = useState(false);
+  const [connectedVisible, setConnectedVisible] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const watch = useRef<{
+    id: string;
+    stream: unknown;
+    ready: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+    connectedTimer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
+  useEffect(() => {
+    setReady(false);
+    setConnectedVisible(false);
+    setUnavailable(false);
+    if (!expected || cameraOff) {
+      watch.current = null;
+      return;
+    }
+    const current = {
+      id: call.id,
+      stream: call.remote,
+      ready: false,
+      timer: null as ReturnType<typeof setTimeout> | null,
+      connectedTimer: null as ReturnType<typeof setTimeout> | null,
+    };
+    const timeOut = () => {
+      if (watch.current === current && !current.ready) setUnavailable(true);
+    };
+    current.timer = setTimeout(timeOut, 8000);
+    watch.current = current;
+    return () => {
+      if (current.timer) clearTimeout(current.timer);
+      if (current.connectedTimer) clearTimeout(current.connectedTimer);
+      if (watch.current === current) watch.current = null;
+    };
+  }, [call.id, call.remote, call.remoteCameraOff, cameraOff, expected]);
+
+  const onVideoReady = useCallback(() => {
+    const current = watch.current;
+    if (call.remoteCameraOff || call.remoteVideoState === "off" || current?.id !== call.id || current.stream !== call.remote) return;
+    current.ready = true;
+    if (current.timer) clearTimeout(current.timer);
+    current.timer = null;
+    setReady(true);
+    setUnavailable(false);
+    setConnectedVisible(true);
+    if (current.connectedTimer) clearTimeout(current.connectedTimer);
+    current.connectedTimer = setTimeout(() => setConnectedVisible(false), 3000);
+  }, [call.id, call.remote, call.remoteCameraOff, call.remoteVideoState]);
+
+  const onVideoBlack = useCallback(() => {
+    const current = watch.current;
+    if (current?.id !== call.id || current.stream !== call.remote) return;
+    current.ready = false;
+    if (current.timer) clearTimeout(current.timer);
+    if (current.connectedTimer) clearTimeout(current.connectedTimer);
+    current.timer = null;
+    current.connectedTimer = null;
+    setReady(false);
+    setConnectedVisible(false);
+    setUnavailable(true);
+  }, [call.id, call.remote]);
+
+  const onVideoStalled = useCallback(() => {
+    const current = watch.current;
+    if (current?.id !== call.id || current.stream !== call.remote) return;
+    current.ready = false;
+    if (current.timer) clearTimeout(current.timer);
+    current.timer = setTimeout(() => {
+      if (watch.current === current && !current.ready) setUnavailable(true);
+    }, 8000);
+    if (current.connectedTimer) clearTimeout(current.connectedTimer);
+    current.connectedTimer = null;
+    setReady(false);
+    setConnectedVisible(false);
+    setUnavailable(false);
+  }, [call.id, call.remote]);
+
+  const onVideoError = useCallback(() => {
+    const current = watch.current;
+    if (current?.id !== call.id || current.stream !== call.remote) return;
+    current.ready = false;
+    if (current.timer) clearTimeout(current.timer);
+    current.timer = null;
+    if (current.connectedTimer) clearTimeout(current.connectedTimer);
+    current.connectedTimer = null;
+    setReady(false);
+    setConnectedVisible(false);
+    setUnavailable(true);
+  }, [call.id, call.remote]);
+
+  let notice: CallVideoNotice | null = null;
+  if (cameraOff) notice = "cameraOff";
+  else if (expected) {
+    if (call.videoNotice === "unavailable" || unavailable) notice = "unavailable";
+    else if (call.videoNotice === "switching") notice = "switching";
+    else if (ready) notice = connectedVisible ? "connected" : null;
+    else notice = "waiting";
+  }
+  return { notice, ready, onVideoReady, onVideoBlack, onVideoStalled, onVideoError };
+}
+
+function videoNoticeKey(
+  notice: CallVideoNotice,
+): "call.video.waiting" | "call.video.connected" | "call.video.switching" | "call.video.unavailable" | "call.video.cameraOff" {
+  switch (notice) {
+    case "waiting":
+      return "call.video.waiting";
+    case "connected":
+      return "call.video.connected";
+    case "switching":
+      return "call.video.switching";
+    case "unavailable":
+      return "call.video.unavailable";
+    case "cameraOff":
+      return "call.video.cameraOff";
+  }
+}
+
 function CallBody(props: { call: CallState; onMinimize: () => void }) {
   const { call } = props;
   const t = useT();
@@ -155,6 +281,7 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
   const insets = useInsets();
   const avatar = useMediaUrl(call.peer.avatar, { width: 256, height: 256, fit: "crop" });
   const status = useCallStatus(call);
+  const videoState = useCallVideoNotice(call);
 
   // The devices menu: the microphones and cameras there are, read when it opens (their names are only there once the browser has been allowed).
   const gear = useRef<View>(null);
@@ -184,7 +311,11 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
   const ringingIn = call.incoming && call.phase === "ringing";
   const live = call.phase === "connected";
   // A picture is on show when the other side has one to give: its camera, or its screen. Otherwise it is the person, as in a voice call.
-  const showVideo = live && !!call.remote && (call.remoteSharing || (call.video && !call.remoteCameraOff));
+  const showVideo =
+    live &&
+    !!call.remote &&
+    (call.remoteSharing ||
+      (call.video && !call.remoteCameraOff && call.remoteVideoState !== "off" && (call.remoteVideoState !== "unknown" || videoState.ready)));
   const banner = call.sharing ? t("call.sharing") : call.remoteSharing ? t("call.remoteSharing", { name: call.peer.name }) : null;
 
   return (
@@ -213,7 +344,14 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
       )}
       {showVideo && (
         <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}>
-          <StreamView stream={call.remote} fit={call.remoteSharing ? "contain" : "cover"} />
+          <StreamView
+            stream={call.remote}
+            fit={call.remoteSharing ? "contain" : "cover"}
+            onVideoReady={videoState.onVideoReady}
+            onVideoBlack={videoState.onVideoBlack}
+            onVideoStalled={videoState.onVideoStalled}
+            onVideoError={videoState.onVideoError}
+          />
         </View>
       )}
       {live && call.video && !call.cameraOff && !!call.local && (
@@ -224,7 +362,13 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
       {/* The sound, when there is no picture to carry it: a voice call, or a video call whose other side has its camera off. */}
       {!showVideo && !!call.remote && (
         <View style={{ width: 1, height: 1, opacity: 0 }}>
-          <StreamView stream={call.remote} />
+          <StreamView
+            stream={call.remote}
+            onVideoReady={videoState.onVideoReady}
+            onVideoBlack={videoState.onVideoBlack}
+            onVideoStalled={videoState.onVideoStalled}
+            onVideoError={videoState.onVideoError}
+          />
         </View>
       )}
       <View style={{ flex: 1, alignItems: "center", paddingTop: showVideo ? 64 : 120, gap: 14 }} pointerEvents="none">
@@ -270,10 +414,9 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
             {t("call.issue", { where: call.lastIssue.where, message: call.lastIssue.message, n: call.issues ?? 0 })}
           </Text>
         )}
-        {call.videoNotice && live && (
-          // The picture is not coming and something is being done about it (or nothing can be): said, so that a black picture is not waited at.
+        {videoState.notice && live && (
           <View
-            accessibilityRole="alert"
+            accessibilityRole={videoState.notice === "unavailable" ? "alert" : undefined}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -282,12 +425,21 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
               borderRadius: 16,
               paddingHorizontal: 14,
               paddingVertical: 8,
-              backgroundColor: "rgba(0,0,0,0.55)",
+              backgroundColor: "rgba(0,0,0,0.62)",
             }}
           >
-            {call.videoNotice === "switching" && <Spinner size={16} />}
-            <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 18, fontWeight: "600", fontFamily, color: "#FFB224" }}>
-              {t(call.videoNotice === "switching" ? "call.video.switching" : "call.video.unavailable")}
+            {(videoState.notice === "waiting" || videoState.notice === "switching") && <Spinner size={16} />}
+            <Text
+              style={{
+                flexShrink: 1,
+                fontSize: 13,
+                lineHeight: 18,
+                fontWeight: "600",
+                fontFamily,
+                color: videoState.ready ? "#FFFFFF" : "#FFB224",
+              }}
+            >
+              {t(videoNoticeKey(videoState.notice))}
             </Text>
           </View>
         )}
@@ -366,6 +518,7 @@ function MiniCall(props: { call: CallState; onOpen: () => void }) {
   const t = useT();
   const avatar = useMediaUrl(call.peer.avatar, { width: 128, height: 128, fit: "crop" });
   const status = useCallStatus(call);
+  const videoState = useCallVideoNotice(call);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const pos = useRef(new Animated.ValueXY({ x: -1000, y: 0 })).current;
   const cur = useRef({ x: 0, y: 0 });
@@ -425,7 +578,11 @@ function MiniCall(props: { call: CallState; onOpen: () => void }) {
 
   const { colors } = useTheme();
   const ringing = call.incoming && call.phase === "ringing";
-  const showVideo = call.phase === "connected" && !!call.remote && (call.remoteSharing || (call.video && !call.remoteCameraOff));
+  const showVideo =
+    call.phase === "connected" &&
+    !!call.remote &&
+    (call.remoteSharing ||
+      (call.video && !call.remoteCameraOff && call.remoteVideoState !== "off" && (call.remoteVideoState !== "unknown" || videoState.ready)));
   return (
     <View
       onLayout={(e) => setBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
@@ -463,14 +620,27 @@ function MiniCall(props: { call: CallState; onOpen: () => void }) {
       >
         {showVideo ? (
           <View pointerEvents="none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}>
-            <StreamView stream={call.remote} fit={call.remoteSharing ? "contain" : "cover"} />
+            <StreamView
+              stream={call.remote}
+              fit={call.remoteSharing ? "contain" : "cover"}
+              onVideoReady={videoState.onVideoReady}
+              onVideoBlack={videoState.onVideoBlack}
+              onVideoStalled={videoState.onVideoStalled}
+              onVideoError={videoState.onVideoError}
+            />
           </View>
         ) : (
           <>
             {/* The sound goes on while the call is small. */}
             {!!call.remote && (
               <View pointerEvents="none" style={{ width: 1, height: 1, opacity: 0 }}>
-                <StreamView stream={call.remote} />
+                <StreamView
+                  stream={call.remote}
+                  onVideoReady={videoState.onVideoReady}
+                  onVideoBlack={videoState.onVideoBlack}
+                  onVideoStalled={videoState.onVideoStalled}
+                  onVideoError={videoState.onVideoError}
+                />
               </View>
             )}
             <View pointerEvents="none" style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 6 }}>
@@ -493,6 +663,11 @@ function MiniCall(props: { call: CallState; onOpen: () => void }) {
               >
                 {status}
               </Text>
+              {videoState.notice && (
+                <Text numberOfLines={2} style={{ maxWidth: MINI_W - 16, fontSize: 10, lineHeight: 12, fontFamily, color: "#FFB224", textAlign: "center" }}>
+                  {t(videoNoticeKey(videoState.notice))}
+                </Text>
+              )}
             </View>
           </>
         )}
@@ -501,7 +676,12 @@ function MiniCall(props: { call: CallState; onOpen: () => void }) {
             pointerEvents="none"
             style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingVertical: 4, alignItems: "center", backgroundColor: "rgba(0,0,0,0.45)" }}
           >
-            <Text numberOfLines={1} style={{ fontSize: 12, fontFamily, color: "#FFFFFF", fontVariant: ["tabular-nums"] }}>
+            {videoState.notice && (
+              <Text numberOfLines={1} style={{ fontSize: 10, fontFamily, color: videoState.ready ? "#FFFFFF" : "#FFB224" }}>
+                {t(videoNoticeKey(videoState.notice))}
+              </Text>
+            )}
+            <Text numberOfLines={1} style={{ fontSize: 10, fontFamily, color: "rgba(255,255,255,0.8)", fontVariant: ["tabular-nums"] }}>
               {status}
             </Text>
           </View>
