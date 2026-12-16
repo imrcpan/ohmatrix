@@ -4912,7 +4912,8 @@ public partial class ChatPaneTests {
         }
     }
 
-    private static void UseProvider(AppController controller, bool auto)
+    private static void UseProvider(AppController controller, bool auto,
+        string target = "fr")
     {
         controller.SetPreferences(p => p with {
             TranslationProviders = [
@@ -4925,7 +4926,7 @@ public partial class ChatPaneTests {
                 }
             ],
             TranslationProviderId = "p",
-            TranslationTargetLanguage = "fr",
+            TranslationTargetLanguage = target,
             TranslationAutoTranslate = auto,
         });
         Dispatcher.UIThread.RunJobs();
@@ -4989,6 +4990,43 @@ public partial class ChatPaneTests {
         Assert.Equal(echo.Asked.Count, echo.Asked.Distinct().Count());
         var shown = Translations(pane);
         Assert.InRange(shown, 3, echo.Asked.Count);
+    }
+
+    [AvaloniaFact]
+    public async Task A_message_in_the_target_language_is_not_translated()
+    {
+        var echo = new Echo();
+        var (_, controller, _, screen) =
+            await Open("light", 1000, translator: echo);
+        controller.SelectRoom("!g");
+        await Task.Delay(50);
+        Dispatcher.UIThread.RunJobs();
+        var pane = FindPane(screen);
+        UseProvider(controller, true, "zh-CN");
+        await Task.Delay(100);
+        Dispatcher.UIThread.RunJobs();
+        // The English messages are asked for.
+        Assert.NotEmpty(echo.Asked);
+        var shown = Translations(pane);
+
+        controller.Store.Update(s => s with {
+            Timeline = [
+                .. s.Timeline,
+                new TimelineItem {
+                    Id = "cn",
+                    Body = "你好，世界！",
+                    SenderId = "@bob",
+                    SenderName = "Bob",
+                    Ts = Now + 10
+                }
+            ]
+        });
+        Assert.True(pane.ScrollToMessage("cn"));
+        await Task.Delay(100);
+        Dispatcher.UIThread.RunJobs();
+        // It is in the target language already: no request, and no wait where a translation would be.
+        Assert.DoesNotContain("你好，世界！", echo.Asked);
+        Assert.Equal(shown, Translations(pane));
     }
 
     [AvaloniaFact]

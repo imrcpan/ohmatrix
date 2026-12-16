@@ -86,10 +86,23 @@ public sealed partial class ChatPane {
         if (!prefs.TranslationAutoTranslate || target == null ||
             !controller.CanTranslate || !Translatable(item))
             return;
+        if (AlreadyThere(entry, target))
+            return;
         if (translations.TryGetValue(item.Id, out var known) &&
             known.Body == item.Body && (!known.Auto || known.Target == target))
             return;
         _ = Translate(entry, target, true);
+    }
+
+    // A message already written in the target language: nothing is asked for, no wait is shown, and a translation it had is gone.
+    // It is asked of the message every time a translation is, and never kept.
+    private bool AlreadyThere(MessageEntry entry, string target)
+    {
+        if (!MessageLanguage.IsIn(entry.Item.Body, target))
+            return false;
+        if (translations.Remove(entry.Item.Id))
+            ShowTranslation(entry);
+        return true;
     }
 
     // The menu entry: always asks the provider; a language not chosen yet is asked for first.
@@ -120,6 +133,12 @@ public sealed partial class ChatPane {
     private async Task Translate(MessageEntry entry, string target, bool auto)
     {
         var item = entry.Item;
+        if (AlreadyThere(entry, target)) {
+            if (!auto)
+                controller.ShowNotice(controller.T("translation.same"));
+            return;
+        }
+
         var known = translations.GetValueOrDefault(item.Id);
         var same = known != null && known.Body == item.Body;
         // A failure is shown while the page is loaded, but it is not a translation: the next attempt does not show it.
