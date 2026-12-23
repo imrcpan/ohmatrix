@@ -103,7 +103,7 @@ export function MessageList(props: MessageListProps) {
       style={{ flex: 1 }}
       contentContainerStyle={{ paddingVertical: 8 }}
       // The far end of an inverted list is the oldest row: that is where the skeleton of older history stands.
-      ListFooterComponent={props.olderLoading ? <ChatSkeleton count={OLDER_SKELETON} avatars={!!props.skeletonAvatars} /> : null}
+      ListFooterComponent={props.olderLoading ? <ChatSkeleton count={OLDER_SKELETON} avatars={!!props.skeletonAvatars} /> : undefined}
       keyboardShouldPersistTaps="handled"
       initialNumToRender={24}
       scrollEventThrottle={16}

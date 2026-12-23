@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Platform, ScrollView, Text, View } from "react-native";
+import { FlatList, Platform, ScrollView, Text, View, type ScrollViewInstance } from "react-native";
 import { clearLog, logLines, logText, onLog, type LogLine } from "@ohmatrix/core";
 import { fontFamily, IconButton, useNavBottom, useTheme } from "@ohmatrix/ui";
 import { useController, useServices, useT } from "./context.js";
@@ -80,7 +80,7 @@ export function LogPage() {
   const newestFirst = useRef<{ from: readonly LogLine[]; list: LogLine[] }>({ from: [], list: [] });
   if (!web && newestFirst.current.from !== lines) newestFirst.current = { from: lines, list: lines.slice().reverse() };
 
-  const scroll = useRef<ScrollView>(null);
+  const scroll = useRef<ScrollViewInstance>(null);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>

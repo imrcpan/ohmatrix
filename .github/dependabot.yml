@@ -15,7 +15,7 @@ updates:
         update-types:
           - minor
           - patch
-    # The mobile app is held to one Expo SDK (57): React, React Native and the
+    # The mobile app is held to one Expo SDK (58): React, React Native and the
     # native modules are pinned to the versions it was released with (the
     # exact versions, the ~ of expo-*, and pnpm.overrides in package.json).
     # They move together, by an upgrade of the SDK (npx expo install --fix),
@@ -28,8 +28,6 @@ updates:
       - dependency-name: react-native-safe-area-context
       - dependency-name: react-native-webrtc
       - dependency-name: "@config-plugins/react-native-webrtc"
-      # Tied to the React Native version above (Windows is one release behind).
-      - dependency-name: react-native-windows
       - dependency-name: "@react-native/*"
       - dependency-name: "@react-native-community/cli"
       - dependency-name: "@types/react"

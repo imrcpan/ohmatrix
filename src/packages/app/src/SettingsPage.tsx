@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Platform, ScrollView, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Platform, ScrollView, Text, View, type HostInstance } from "react-native";
 import { fetchLatestRelease, isNewer, pickApk, RELEASES_PAGE, type Release } from "@ohmatrix/core";
 import {
   Dialog,
@@ -66,22 +66,22 @@ export function SettingsPage() {
   // For now only on Android: the APK itself is opened (the browser downloads it and the system offers to install it), or the page of the release
   // when it has none for this phone.
   const install = (release: Release) => services.openLink?.(pickApk(release.assets, ANDROID_ABIS)?.url ?? release.page ?? RELEASES_PAGE);
-  const serviceRef = useRef<ComponentRef<typeof View>>(null);
+  const serviceRef = useRef<HostInstance>(null);
   const [serviceAnchor, setServiceAnchor] = useState<Anchor | null>(null);
   const [serviceMenu, setServiceMenu] = useState(false);
-  const targetRef = useRef<ComponentRef<typeof View>>(null);
+  const targetRef = useRef<HostInstance>(null);
   const [targetAnchor, setTargetAnchor] = useState<Anchor | null>(null);
   const [targetMenu, setTargetMenu] = useState(false);
-  const langRef = useRef<ComponentRef<typeof View>>(null);
+  const langRef = useRef<HostInstance>(null);
   const [langAnchor, setLangAnchor] = useState<Anchor | null>(null);
   const [langMenu, setLangMenu] = useState(false);
-  const scaleRef = useRef<ComponentRef<typeof View>>(null);
+  const scaleRef = useRef<HostInstance>(null);
   const [scaleAnchor, setScaleAnchor] = useState<Anchor | null>(null);
   const [scaleMenu, setScaleMenu] = useState(false);
   const [fonts, setFonts] = useState<string[] | null>(null);
   const [fontDialog, setFontDialog] = useState(false);
   // The folder saved files go to (a desktop): null is the system's Downloads folder.
-  const folderRef = useRef<ComponentRef<typeof View>>(null);
+  const folderRef = useRef<HostInstance>(null);
   const [folderAnchor, setFolderAnchor] = useState<Anchor | null>(null);
   const [folderMenu, setFolderMenu] = useState(false);
   const [folder, setFolder] = useState<string | null>(null);

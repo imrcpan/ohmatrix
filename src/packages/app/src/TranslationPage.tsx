@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View, type HostInstance } from "react-native";
 import type { TranslationProvider, TranslationProviderKind } from "@ohmatrix/core";
 import { Dialog, fontFamily, Icon, Menu, PrimaryButton, TextField, TextButton, useNavBottom, useTheme, type Anchor } from "@ohmatrix/ui";
 import { useAppState, useController, useT } from "./context.js";
@@ -97,7 +97,7 @@ function ProviderDialog(props: { initial: TranslationProvider | null; onClose():
   const [model, setModel] = useState(props.initial?.model ?? "");
   const [baseUrl, setBaseUrl] = useState(props.initial?.baseUrl ?? "");
   const isLlm = LLM_KINDS.includes(kind);
-  const kindRef = useRef<View>(null);
+  const kindRef = useRef<HostInstance>(null);
   const [kindAnchor, setKindAnchor] = useState<Anchor | null>(null);
   const [kindMenu, setKindMenu] = useState(false);
   const valid = name.trim().length > 0 && apiKey.trim().length > 0 && (!isLlm || model.trim().length > 0);
@@ -199,7 +199,7 @@ export function TranslationPage() {
   const providers = prefs.translationProviders;
   const activeId = prefs.translationProvider;
 
-  const serviceRef = useRef<View>(null);
+  const serviceRef = useRef<HostInstance>(null);
   const [serviceAnchor, setServiceAnchor] = useState<Anchor | null>(null);
   const [serviceMenu, setServiceMenu] = useState(false);
 

@@ -311,7 +311,7 @@ export function MessageList(props: MessageListProps) {
             <View style={{ height: OLDER_SKELETON_HEIGHT, overflow: "hidden" }}>
               <ChatSkeleton count={OLDER_SKELETON} avatars={!!props.skeletonAvatars} />
             </View>
-          ) : null
+          ) : undefined
         }
         style={{ flex: 1, opacity: ready ? 1 : 0 }}
         contentContainerStyle={{ paddingVertical: 8 }}

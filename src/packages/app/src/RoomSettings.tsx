@@ -1,6 +1,6 @@
-import { useRef, useState, type ComponentRef } from "react";
+import { useRef, useState } from "react";
 import { useNotice } from "./useNotice.js";
-import { View } from "react-native";
+import { View, type HostInstance } from "react-native";
 import type { HistoryVisibility, JoinRule, PowerThresholds, RoomDetails } from "@ohmatrix/core";
 import { Icon, Menu, useTheme, type Anchor, type IconName, type MenuItem } from "@ohmatrix/ui";
 import { useController, useT } from "./context.js";
@@ -22,7 +22,7 @@ export function levelLabel(level: number, t: T): string {
 /** A settings row that opens a dropdown menu under itself (like the language row in Settings). */
 function MenuRow(props: { label: string; value: string; items: MenuItem[]; disabled?: boolean; icon?: IconName }) {
   const { colors } = useTheme();
-  const ref = useRef<ComponentRef<typeof View>>(null);
+  const ref = useRef<HostInstance>(null);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [open, setOpen] = useState(false);
   const editable = !props.disabled && props.items.length > 0;
@@ -285,7 +285,7 @@ export function RoomSettingsSections(props: {
 
 /** A row that reports where it was pressed, so a menu can open next to it. */
 function AnchoredPress(props: { label: string; subtitle?: string | undefined; icon?: IconName; disabled: boolean; onOpen: (anchor: Anchor) => void }) {
-  const ref = useRef<ComponentRef<typeof View>>(null);
+  const ref = useRef<HostInstance>(null);
   return (
     <View ref={ref}>
       <Item

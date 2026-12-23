@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Image, PanResponder, Platform, View } from "react-native";
+import { Image, PanResponder, Platform, View, type HostInstance } from "react-native";
 import type { Sticker } from "@ohmatrix/core";
 import { useTheme } from "@ohmatrix/ui";
 import { dropIndex } from "./dropIndex.js";
@@ -56,7 +56,7 @@ function Cell(props: {
   const at = cellAt(props.index, props.cols);
   // On the web the mouse is followed with pointer events (the responder system does not take a mouse drag here), and the page's own text
   // selection is switched off for the cell; the phone has the pan responder.
-  const node = useRef<View>(null);
+  const node = useRef<HostInstance>(null);
   useEffect(() => {
     if (Platform.OS !== "web") return;
     const el = node.current as unknown as {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Modal, PanResponder, Pressable, Text, View } from "react-native";
+import { Animated, Modal, PanResponder, Pressable, Text, View, type HostInstance } from "react-native";
 import type { CallDevice, CallEndReason, CallState } from "@ohmatrix/core";
 import {
   Avatar,
@@ -284,7 +284,7 @@ function CallBody(props: { call: CallState; onMinimize: () => void }) {
   const videoState = useCallVideoNotice(call);
 
   // The devices menu: the microphones and cameras there are, read when it opens (their names are only there once the browser has been allowed).
-  const gear = useRef<View>(null);
+  const gear = useRef<HostInstance>(null);
   const [menu, setMenu] = useState<Anchor | null>(null);
   const [devices, setDevices] = useState<{ microphones: CallDevice[]; cameras: CallDevice[] }>({ microphones: [], cameras: [] });
   const openDevices = () => {

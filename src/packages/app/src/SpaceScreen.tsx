@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { FlatList, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, Pressable, ScrollView, Text, View, type HostInstance } from "react-native";
 import type { RoomSummary, SpaceChild } from "@ohmatrix/core";
 import {
   Avatar,
@@ -50,7 +50,7 @@ export function SpaceScreen(props: { id: string; onClose: () => void }) {
   // A room of the space that is not joined, pressed: its card is open.
   const [cardId, setCardId] = useState<string | null>(null);
   const notice = useNotice();
-  const moreRef = useRef<ComponentRef<typeof View>>(null);
+  const moreRef = useRef<HostInstance>(null);
   const now = Date.now();
 
   const space = rooms.find((r) => r.id === spaceId);

@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, Animated, Easing, FlatList, Pressable, Text, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Animated, Easing, FlatList, Pressable, Text, View, type HostInstance } from "react-native";
 import { contentText, stripReplyFallback, type RoomSummary } from "@ohmatrix/core";
 import {
   Avatar,
@@ -133,7 +133,7 @@ export function RoomListPane() {
   const joining = useJoining();
   const profile = useAppState((s) => s.profile);
   const myAvatar = useMediaUrl(profile?.avatar, { width: 68, height: 68, fit: "crop" });
-  const plusRef = useRef<ComponentRef<typeof View>>(null);
+  const plusRef = useRef<HostInstance>(null);
   const pullToRefresh = useAppState((s) => s.prefs.pullToRefresh);
   // The mark stays a moment even when nothing needed doing, so the pull is seen to have been taken.
   const refresh = useCallback(async () => {
@@ -343,7 +343,7 @@ export function RoomListPane() {
             }
             ListEmptyComponent={
               settled ? (
-                rail ? null : (
+                rail ? undefined : (
                   <Text style={{ textAlign: "center", marginTop: 48, fontSize: 15, fontFamily, color: colors.textSecondary }}>
                     {query ? t("noResults") : t("noChats")}
                   </Text>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { Image, Pressable, ScrollView, Text, View, type ScrollViewInstance } from "react-native";
 import {
   checkSticker,
   coverOf,
@@ -169,7 +169,7 @@ export function GroupTabs(props: {
   const seen = Math.min(tabs, TABS_SEEN);
   const offset = labelOffset(props.groups);
   // The wheel of a mouse moves the row sideways (the scroll bar is there for the pointer, and a wheel turns up and down).
-  const row = useRef<ScrollView>(null);
+  const row = useRef<ScrollViewInstance>(null);
   useWheelToSide(row);
   const tab = (index: number, key: string, label: string, selected: boolean, onPress: () => void, child: React.ReactNode) => (
     <PopPiece key={key} index={index} cols={seen} rows={1}>

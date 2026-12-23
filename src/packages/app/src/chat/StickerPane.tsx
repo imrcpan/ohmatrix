@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Image, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Image, Platform, Pressable, ScrollView, Text, View, type HostInstance } from "react-native";
 import { checkSticker, moveItem, newGroupId, STICKER_GROUPS_MAX, type Sticker, type StickerGroup, type StickerGroupIcon, withUngrouped } from "@ohmatrix/core";
 import { Dialog, fontFamily, Icon, Menu, PopFade, PopPiece, PrimaryButton, TextButton, useTheme, type Anchor } from "@ohmatrix/ui";
 import { failureReason } from "../avatarFailure.js";
@@ -53,7 +53,7 @@ export function StickerPane(props: { roomId: string; close: () => void }) {
   const [width, setWidth] = useState(320);
   const [height, setHeight] = useState(300);
   const [dialog, setDialog] = useState<"delete" | "name" | "cover" | "deleteGroup" | "deleteGroup2" | "newGroup" | null>(null);
-  const gear = useRef<View>(null);
+  const gear = useRef<HostInstance>(null);
   useEffect(() => controller.subscribeStickers(setStickers), [controller]);
   useEffect(() => controller.subscribeStickerGroups(setStored), [controller]);
   // My groups (the one of the stickers that no group has is among them only while it has something); the set of the app comes before them.

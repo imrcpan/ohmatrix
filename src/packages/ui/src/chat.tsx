@@ -1,6 +1,20 @@
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type React from "react";
-import { Animated, Image, Keyboard, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import {
+  Animated,
+  Image,
+  Keyboard,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+  type HostInstance,
+  type ScrollViewInstance,
+  type TextInputInstance,
+} from "react-native";
 import { Icon, type IconName } from "./Icon.js";
 import { EmojiPicker } from "./EmojiPicker.js";
 import { Pulse, SkeletonBlock } from "./Skeleton.js";
@@ -545,7 +559,7 @@ function PressableOrView(props: {
   style: object;
   children: React.ReactNode;
 }) {
-  const ref = useRef<View>(null);
+  const ref = useRef<HostInstance>(null);
   if (props.plain) return <View style={props.style}>{props.children}</View>;
   // Pressed, it says where it is on the screen, so that what opens can grow out of that place.
   const press = () => {
@@ -691,8 +705,8 @@ export function Composer(props: {
   // for that, unseen. Where the panel is in the bar (the web, and the desktop) the layout event of the panel says where it is, and the
   // button's place in the bar was measured beforehand, so it starts at once. On Android the panel is in a window of its own, and both are
   // measured when it is drawn.
-  const emojiButton = useRef<ComponentRef<typeof View>>(null);
-  const emojiPanel = useRef<ComponentRef<typeof View>>(null);
+  const emojiButton = useRef<HostInstance>(null);
+  const emojiPanel = useRef<HostInstance>(null);
   const [emojiOrigin, setEmojiOrigin] = useState<[number, number, number] | null>(null);
   const [emojiButtonInBar, setEmojiButtonInBar] = useState<[number, number] | null>(null);
   const emojiPop = usePanelMotion(emojiOpen, emojiOrigin !== null);
@@ -702,8 +716,8 @@ export function Composer(props: {
   // The menu is keyboard-driven while the caret stays in the field: `active` is a highlight, -1 = none.
   const [active, setActive] = useState(-1);
   const [box, setBox] = useState({ width: 0, y: 0 });
-  const barRef = useRef<ComponentRef<typeof View>>(null);
-  const popShell = useRef<ComponentRef<typeof View>>(null);
+  const barRef = useRef<HostInstance>(null);
+  const popShell = useRef<HostInstance>(null);
   const [popBottom, setPopBottom] = useState(62);
   const win = useViewport();
   const un = useUnzoom();
@@ -725,10 +739,10 @@ export function Composer(props: {
   };
   useEffect(measureEmojiButton, [win.width, win.height]);
   const [field, setField] = useState({ x: 0 });
-  const listRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const listRef = useRef<ScrollViewInstance>(null);
   const scrollY = useRef(0);
   const nonce = props.prefill?.nonce;
-  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const inputRef = useRef<TextInputInstance>(null);
   useEffect(() => {
     if (!props.prefill) return;
     setText(props.prefill.text);

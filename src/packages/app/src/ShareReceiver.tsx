@@ -185,7 +185,7 @@ export function SharePage() {
           initialNumToRender={14}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
-            settled ? null : (
+            settled ? undefined : (
               <View>
                 {Array.from({ length: 10 }, (_, i) => (
                   <RoomRowSkeleton key={i} index={i} />

@@ -16,13 +16,13 @@
     "@ohmatrix/i18n": "workspace:*",
     "@ohmatrix/state": "workspace:*",
     "@ohmatrix/ui": "workspace:*",
-    "react": "19.2.3",
-    "react-native": "0.86.3",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2",
-    "@types/react": "~19.2.0",
+    "@types/react": "~19.3.0",
     "vitest": "^5.1.2"
   }
 }

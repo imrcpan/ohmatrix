@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View, type HostInstance } from "react-native";
 import { Dialog, Icon, Logo, Menu, PrimaryButton, TextButton, TextField, fontFamily, useInsets, useTheme, type Anchor } from "@ohmatrix/ui";
 import { useAppState, useController, useLocale, useServices, useT } from "./context.js";
 import { LANGUAGES } from "./languages.js";
@@ -38,12 +38,12 @@ export function LoginScreen(props: { defaultHomeserver: string; back?: { label: 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const locale = useLocale();
-  const langRef = useRef<ComponentRef<typeof View>>(null);
+  const langRef = useRef<HostInstance>(null);
   const [langAnchor, setLangAnchor] = useState<Anchor | null>(null);
   const [langMenu, setLangMenu] = useState(false);
   const language = LANGUAGES.find((l) => l.id === locale) ?? LANGUAGES[0];
   const scale = useAppState((s) => s.prefs.uiScale);
-  const scaleRef = useRef<ComponentRef<typeof View>>(null);
+  const scaleRef = useRef<HostInstance>(null);
   const [scaleAnchor, setScaleAnchor] = useState<Anchor | null>(null);
   const [scaleMenu, setScaleMenu] = useState(false);
   const zoom = useZoomChange();

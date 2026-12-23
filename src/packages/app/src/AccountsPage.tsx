@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { PanResponder, Platform, Pressable, ScrollView, Text, View, type HostInstance } from "react-native";
 import { Avatar, Dialog, fontFamily, Icon, Menu, PrimaryButton, TextButton, useTheme, type Anchor, useNavBottom } from "@ohmatrix/ui";
 import type { AccountSummary } from "@ohmatrix/state";
 import { useAccountManager, useAccountsState, useController, useT } from "./context.js";
@@ -165,7 +165,7 @@ function DragRow(props: {
       onPanResponderTerminate: () => latest.current.onDrop(latest.current.index),
     }),
   ).current;
-  const node = useRef<View>(null);
+  const node = useRef<HostInstance>(null);
   useEffect(() => {
     if (Platform.OS !== "web") return;
     const el = node.current as unknown as {
