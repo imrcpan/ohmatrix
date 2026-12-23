@@ -200,6 +200,15 @@ public sealed class TextButton : PressableButton {
         }
     }
 
+    /// <summary>No tint under the pointer (the press still shows); the label is underlined while the pointer is over it.</summary>
+    public bool Plain {
+        get;
+        set {
+            field = value;
+            Refresh();
+        }
+    }
+
     private void Shape()
     {
         Height = Capsule ? double.NaN : 40;
@@ -243,8 +252,10 @@ public sealed class TextButton : PressableButton {
     {
         var c = Colors;
         label.Foreground = new SolidColorBrush(Danger ? c.Danger : c.Accent);
+        label.TextDecorations =
+            Plain && Hovered ? TextDecorations.Underline : null;
         Background = Pressed ? new SolidColorBrush(c.Separator)
-            : Hovered ? new SolidColorBrush(c.Hover)
+            : Hovered && !Plain ? new SolidColorBrush(c.Hover)
             : Capsule ? new SolidColorBrush(c.Hover)
             : Brushes.Transparent;
     }

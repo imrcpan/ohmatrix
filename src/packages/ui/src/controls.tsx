@@ -198,8 +198,8 @@ export function Dialog(props: { visible: boolean; title: string; message?: strin
   );
 }
 
-/** Quiet text button for secondary actions. */
-export function TextButton(props: { title: string; onPress: () => void; danger?: boolean }) {
+/** Quiet text button for secondary actions. `plain`: no tint under the pointer (the press still shows); the label is underlined while the pointer is over it. */
+export function TextButton(props: { title: string; onPress: () => void; danger?: boolean; plain?: boolean }) {
   const { colors } = useTheme();
   return (
     <Pressable
@@ -210,10 +210,22 @@ export function TextButton(props: { title: string; onPress: () => void; danger?:
         alignItems: "center",
         justifyContent: "center",
         borderRadius: radius.control,
-        backgroundColor: pressed ? colors.separator : hovered ? colors.hover : "transparent",
+        backgroundColor: pressed ? colors.separator : hovered && !props.plain ? colors.hover : "transparent",
       })}
     >
-      <Text style={{ fontSize: 16, fontWeight: "500", fontFamily, color: props.danger ? colors.danger : colors.accent }}>{props.title}</Text>
+      {(state) => (
+        <Text
+          style={{
+            fontSize: 16,
+            fontWeight: "500",
+            fontFamily,
+            color: props.danger ? colors.danger : colors.accent,
+            textDecorationLine: props.plain && (state as { hovered?: boolean }).hovered ? "underline" : "none",
+          }}
+        >
+          {props.title}
+        </Text>
+      )}
     </Pressable>
   );
 }
