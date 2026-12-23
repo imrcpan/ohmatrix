@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -16,7 +17,34 @@ namespace OhMatrix.Tests.Ui;
 public class LoginScreenTests {
     private sealed class ScriptedEngine : IAuthEngine {
         public EngineErrorCode? Fail;
+        public bool HasOAuth;
+        public int OAuthAborts;
         public readonly List<string> Calls = [];
+
+        public Task<bool> OAuthAvailable(string homeserver)
+        {
+            return Task.FromResult(HasOAuth);
+        }
+
+        public Task<string> OAuthStart(string homeserver, string redirectUri,
+            bool create)
+        {
+            Calls.Add($"oauth-start {homeserver} {redirectUri} {create}");
+            return Task.FromResult("https://auth.example/authorize");
+        }
+
+        public Task<Session> OAuthComplete(string callbackUrl)
+        {
+            Calls.Add($"oauth-complete {callbackUrl}");
+            return Task.FromResult(new Session("https://m.example",
+                "@me:m.example", "D", "T"));
+        }
+
+        public Task OAuthAbort()
+        {
+            OAuthAborts++;
+            return Task.CompletedTask;
+        }
 
         public Task<Session> LoginWithPassword(string homeserver,
             string username, string password)
@@ -69,16 +97,36 @@ public class LoginScreenTests {
         }
     }
 
+    private sealed class FakeBrowser : IOAuthBrowser {
+        public string RedirectUri => "http://127.0.0.1:4321/oauth/callback";
+        public TaskCompletionSource<string>? Waiting;
+        public Func<Func<Task<string>>, Task<string>>? Run;
+
+        public Task<string> Authorize(Func<Task<string>> start,
+            CancellationToken cancel)
+        {
+            if (Run != null)
+                return Run(start);
+            _ = start();
+            var waiting = new TaskCompletionSource<string>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            Waiting = waiting;
+            cancel.Register(() => waiting.TrySetCanceled(cancel));
+            return waiting.Task;
+        }
+    }
+
     private static (Window Window, LoginScreen Screen, AppController Controller,
         ScriptedEngine
         Engine,
         FakeTimeProvider Time) Open(string theme = "light",
-            string locale = "en")
+            string locale = "en", IOAuthBrowser? browser = null)
     {
         var engine = new ScriptedEngine();
         var time = new FakeTimeProvider();
         var controller =
-            new AppController(engine, new NoSessions(), null, time);
+            new AppController(engine, new NoSessions(), null, time,
+                oauthBrowser: browser);
         controller.SetPreferences(p => p with {
             Locale = locale
         });
@@ -252,5 +300,174 @@ public class LoginScreenTests {
         Settle();
         Assert.False(screen.ZoomDialog.IsOpen);
         Assert.Equal("150%", screen.ZoomButton.Text);
+    }
+
+    [AvaloniaFact]
+    public void
+        Offers_browser_sign_in_when_the_server_has_it_and_can_cancel_it()
+    {
+        var browser = new FakeBrowser();
+        var (_, screen, controller, engine, _) = Open(browser: browser);
+        Assert.True(screen.OAuthButton.IsVisible);
+        Assert.Equal("Use matrix.org", screen.OAuthButton.Title);
+        Assert.False(screen.OAuthWaitingText.IsVisible);
+        Assert.False(screen.CancelButton.IsVisible);
+        engine.HasOAuth = true;
+        _ = controller.CheckOAuth("matrix.org");
+        Settle();
+        Assert.True(screen.OAuthButton.IsVisible);
+        Assert.Equal("Sign in with browser", screen.OAuthButton.Title);
+        Assert.False(screen.OAuthWaitingText.IsVisible);
+        Assert.False(screen.CancelButton.IsVisible);
+
+        screen.ToggleButton.RaiseClick();
+        Settle();
+        Assert.Equal("Create an account with browser",
+            screen.OAuthButton.Title);
+        screen.ToggleButton.RaiseClick();
+        Settle();
+
+        screen.OAuthButton.RaiseClick();
+        Settle();
+        Assert.True(screen.OAuthWaitingText.IsVisible);
+        Assert.Equal(
+            "Finish signing in in your browser, then come back here.",
+            screen.OAuthWaitingText.Text);
+        Assert.True(screen.CancelButton.IsVisible);
+        Assert.Equal("Cancel", screen.CancelButton.Title);
+        Assert.True(screen.OAuthButton.IsVisible);
+        Assert.Equal("Sign in with browser", screen.OAuthButton.Title);
+        Assert.False(screen.ToggleButton.IsVisible);
+        Assert.Equal(
+            [
+                "oauth-start matrix.org http://127.0.0.1:4321/oauth/callback False"
+            ],
+            engine.Calls);
+
+        screen.CancelButton.RaiseClick();
+        Settle();
+        Assert.Equal(AuthStatus.SignedOut, controller.Store.Value.Auth);
+        Assert.Null(controller.Store.Value.AuthError);
+        Assert.False(screen.OAuthWaitingText.IsVisible);
+        Assert.True(screen.ToggleButton.IsVisible);
+        Assert.True(screen.OAuthButton.IsVisible);
+        Assert.Equal("Sign in with browser", screen.OAuthButton.Title);
+        Assert.Equal(1, engine.OAuthAborts);
+    }
+
+    [AvaloniaFact]
+    public void
+        Falls_back_to_matrix_org_when_the_server_has_no_browser_sign_in()
+    {
+        var browser = new FakeBrowser();
+        var (window, screen, controller, engine, _) = Open(browser: browser);
+        Assert.True(screen.OAuthButton.IsVisible);
+        Assert.Equal("Use matrix.org", screen.OAuthButton.Title);
+
+        screen.HomeserverField.Text = "example.org";
+        Settle();
+        Assert.Equal("Use matrix.org", screen.OAuthButton.Title);
+        screen.OAuthButton.RaiseClick();
+        Settle();
+        Assert.Equal("matrix.org", screen.HomeserverField.Text);
+        Assert.Equal("Use matrix.org", screen.OAuthButton.Title);
+
+        engine.HasOAuth = true;
+        _ = controller.CheckOAuth("matrix.org");
+        Settle();
+        Assert.Equal("Sign in with browser", screen.OAuthButton.Title);
+        screen.ToggleButton.RaiseClick();
+        Settle();
+        Assert.Equal("Create an account with browser",
+            screen.OAuthButton.Title);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Waiting_for_the_browser_does_not_move_the_form()
+    {
+        var browser = new FakeBrowser();
+        var (window, screen, controller, engine, _) = Open(browser: browser);
+        engine.HasOAuth = true;
+        screen.HomeserverField.Text = "example.org";
+        _ = controller.CheckOAuth("example.org");
+        Settle();
+        window.UpdateLayout();
+        var before =
+            screen.HomeserverField.TranslatePoint(new Point(0, 0), window);
+        var buttonBefore =
+            screen.OAuthButton.TranslatePoint(new Point(0, 0), window);
+        Assert.NotNull(before);
+
+        screen.OAuthButton.RaiseClick();
+        Settle();
+        window.UpdateLayout();
+        Assert.True(screen.CancelButton.IsVisible);
+        Assert.Equal(before.Value.Y,
+            screen.HomeserverField.TranslatePoint(new Point(0, 0), window)!
+                .Value.Y);
+        Assert.Equal(buttonBefore!.Value.Y,
+            screen.OAuthButton.TranslatePoint(new Point(0, 0), window)!
+                .Value.Y);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void
+        At_matrix_org_only_the_server_is_asked_and_the_button_goes_there()
+    {
+        var browser = new FakeBrowser();
+        var (window, screen, _, engine, _) = Open(browser: browser);
+        Assert.False(screen.UsernameField.IsVisible);
+        Assert.False(screen.PasswordField.IsVisible);
+        Assert.Equal("Go to matrix.org", screen.SubmitButton.Title);
+        Assert.False(screen.SubmitButton.Disabled);
+
+        screen.SubmitButton.RaiseClick();
+        Settle();
+        Assert.Equal(
+            [
+                "oauth-start matrix.org http://127.0.0.1:4321/oauth/callback False"
+            ],
+            engine.Calls);
+
+        screen.HomeserverField.Text = "example.org";
+        Settle();
+        Assert.True(screen.UsernameField.IsVisible);
+        Assert.True(screen.PasswordField.IsVisible);
+        Assert.Equal("Sign in", screen.SubmitButton.Title);
+        Assert.True(screen.SubmitButton.Disabled);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Offers_no_sign_in_button_without_a_browser()
+    {
+        var (_, screen, _, _, _) = Open();
+        screen.HomeserverField.Text = "localhost:8008";
+        Settle();
+        Assert.False(screen.OAuthButton.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public async Task A_browser_sign_in_that_finishes_signs_in()
+    {
+        var browser = new FakeBrowser();
+        browser.Run = async start => {
+            await start();
+            return browser.RedirectUri + "?code=c&state=s1";
+        };
+        var (_, screen, controller, engine, _) = Open(browser: browser);
+        engine.HasOAuth = true;
+        _ = controller.CheckOAuth("matrix.org");
+        Settle();
+        screen.OAuthButton.RaiseClick();
+        await Task.Yield();
+        Settle();
+        Assert.Equal(AuthStatus.SignedIn, controller.Store.Value.Auth);
+        Assert.Equal("@me:m.example", controller.Store.Value.UserId);
+        Assert.Equal(
+            "oauth-complete http://127.0.0.1:4321/oauth/callback?code=c&state=s1",
+            engine.Calls.Last());
     }
 }

@@ -3,6 +3,7 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } fro
 import { Dialog, Icon, Logo, Menu, PrimaryButton, TextButton, TextField, fontFamily, useInsets, useTheme, type Anchor } from "@ohmatrix/ui";
 import { useAppState, useController, useLocale, useServices, useT } from "./context.js";
 import { LANGUAGES } from "./languages.js";
+import { serverName } from "./serverName.js";
 import { SCALES, useZoomChange } from "./useZoomChange.js";
 
 /** `back`: another account to go to (this screen is for adding one, or for an account that could not start), with the button's label. */
@@ -16,14 +17,24 @@ export function LoginScreen(props: { defaultHomeserver: string; back?: { label: 
   useEffect(() => setRestBottom((r) => Math.min(r, insets.bottom)), [insets.bottom]);
   const keyboardLift = insets.bottom - restBottom;
   const t = useT();
-  const logo = useServices().appLogo?.();
+  const services = useServices();
+  const logo = services.appLogo?.();
   const controller = useController();
   const busy = useAppState((s) => s.auth === "signingIn");
+  const oauthAvailable = useAppState((s) => s.oauthAvailable);
+  const oauthWaiting = useAppState((s) => s.oauthWaiting);
   const rawError = useAppState((s) => s.authError);
   const errorCode = useAppState((s) => s.authErrorCode);
   // The server used last time, if any; otherwise the app's default.
   const lastHomeserver = useAppState((s) => s.prefs.lastHomeserver);
   const [homeserver, setHomeserver] = useState(lastHomeserver || props.defaultHomeserver);
+  // Whether the server offers browser sign-in is asked when the address is typed (and a pause after the last key).
+  useEffect(() => {
+    const typed = homeserver.trim();
+    if (!typed) return;
+    const timer = setTimeout(() => void controller.checkOAuth(typed), 400);
+    return () => clearTimeout(timer);
+  }, [homeserver, controller]);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const locale = useLocale();
@@ -63,10 +74,16 @@ export function LoginScreen(props: { defaultHomeserver: string; back?: { label: 
           : errorCode === "conflict"
             ? t("login.exists")
             : rawError;
-  const mismatch = creating && !!confirm && confirm !== password;
-  const ready = !!homeserver.trim() && !!username.trim() && !!password && (!creating || (!!confirm && !mismatch));
+  // matrix.org has its own sign-in page (in the browser): no account fields here, and the button goes there.
+  const atMatrixOrg = !!services.oauth && serverName(homeserver) === "matrix.org";
+  const mismatch = !atMatrixOrg && creating && !!confirm && confirm !== password;
+  const ready = !!homeserver.trim() && (atMatrixOrg || (!!username.trim() && !!password && (!creating || (!!confirm && !mismatch))));
   const submit = () => {
     if (!ready || busy) return;
+    if (atMatrixOrg) {
+      void controller.oauthLogin(homeserver.trim(), creating);
+      return;
+    }
     if (creating) void controller.register(homeserver.trim(), username.trim(), password, token.trim() || undefined);
     else void controller.login(homeserver.trim(), username.trim(), password);
   };
@@ -79,7 +96,14 @@ export function LoginScreen(props: { defaultHomeserver: string; back?: { label: 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView
-        contentContainerStyle={{ flexGrow: 1, justifyContent: "center", alignItems: "center", padding: 24, paddingBottom: 24 + 104 }}
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: "center",
+          alignItems: "center",
+          padding: 24,
+          paddingTop: creating ? 24 : 24 + 56,
+          paddingBottom: creating ? 24 + 104 : 24 + 56,
+        }}
         keyboardShouldPersistTaps="handled"
       >
         <View style={{ width: "100%", maxWidth: 380, gap: 16 }}>
@@ -107,53 +131,91 @@ export function LoginScreen(props: { defaultHomeserver: string; back?: { label: 
             autoCorrect={false}
             keyboardType="url"
           />
-          <TextField
-            icon="user"
-            label={t("username")}
-            value={username}
-            onChangeText={setUsername}
-            autoCapitalize="none"
-            autoCorrect={false}
-            textContentType="username"
-          />
-          <TextField
-            icon="lock"
-            label={t("password")}
-            value={password}
-            onChangeText={setPassword}
-            revealLabels={{ show: t("password.show"), hide: t("password.hide") }}
-            textContentType={creating ? "newPassword" : "password"}
-            onSubmitEditing={creating ? undefined : submit}
-          />
-          {creating && (
-            <TextField
-              icon="lock"
-              label={t("register.confirm")}
-              value={confirm}
-              onChangeText={setConfirm}
-              revealLabels={{ show: t("password.show"), hide: t("password.hide") }}
-              textContentType="newPassword"
-              onSubmitEditing={submit}
-            />
-          )}
-          {creating && (
-            <TextField
-              icon="key"
-              label={t("register.token")}
-              value={token}
-              onChangeText={setToken}
-              autoCapitalize="none"
-              autoCorrect={false}
-              onSubmitEditing={submit}
-            />
+          {!atMatrixOrg && (
+            <>
+              <TextField
+                icon="user"
+                label={t("username")}
+                value={username}
+                onChangeText={setUsername}
+                autoCapitalize="none"
+                autoCorrect={false}
+                textContentType="username"
+              />
+              <TextField
+                icon="lock"
+                label={t("password")}
+                value={password}
+                onChangeText={setPassword}
+                revealLabels={{ show: t("password.show"), hide: t("password.hide") }}
+                textContentType={creating ? "newPassword" : "password"}
+                onSubmitEditing={creating ? undefined : submit}
+              />
+              {creating && (
+                <TextField
+                  icon="lock"
+                  label={t("register.confirm")}
+                  value={confirm}
+                  onChangeText={setConfirm}
+                  revealLabels={{ show: t("password.show"), hide: t("password.hide") }}
+                  textContentType="newPassword"
+                  onSubmitEditing={submit}
+                />
+              )}
+              {creating && (
+                <TextField
+                  icon="key"
+                  label={t("register.token")}
+                  value={token}
+                  onChangeText={setToken}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  onSubmitEditing={submit}
+                />
+              )}
+            </>
           )}
           {mismatch && <Text style={{ color: colors.danger, fontSize: 14, fontFamily, textAlign: "center" }}>{t("register.mismatch")}</Text>}
           {!!error && <Text style={{ color: colors.danger, fontSize: 14, fontFamily, textAlign: "center" }}>{error}</Text>}
           <View style={{ marginTop: 4 }}>
-            <PrimaryButton title={creating ? t("register.submit") : t("signIn")} onPress={submit} loading={busy} disabled={!ready} />
+            <PrimaryButton
+              title={atMatrixOrg ? t("login.goMatrixOrg") : creating ? t("register.submit") : t("signIn")}
+              onPress={submit}
+              loading={busy}
+              disabled={!ready}
+            />
           </View>
-          <TextButton title={creating ? t("register.back") : t("register.toggle")} onPress={toggle} />
-          {props.back && !busy && <TextButton title={props.back.label} onPress={props.back.onPress} />}
+          {/* The buttons with no background under the form: no gap between them, and no tint under the pointer. */}
+          <View>
+            {oauthWaiting ? (
+              <View style={{ height: 40, justifyContent: "center" }}>
+                <Text style={{ color: colors.textSecondary, fontSize: 14, fontFamily, textAlign: "center" }}>{t("login.oauthWaiting")}</Text>
+              </View>
+            ) : (
+              <TextButton plain title={creating ? t("register.back") : t("register.toggle")} onPress={toggle} />
+            )}
+            {!!services.oauth && oauthAvailable && (
+              <TextButton
+                plain
+                title={creating ? t("login.oauthCreate") : t("login.oauth")}
+                onPress={() => (oauthWaiting || busy ? undefined : void controller.oauthLogin(homeserver.trim(), creating))}
+              />
+            )}
+            {!!services.oauth && !oauthAvailable && (
+              <TextButton plain title={t("login.useMatrixOrg")} onPress={() => (oauthWaiting || busy ? undefined : setHomeserver("matrix.org"))} />
+            )}
+            {/* One row for what leaves the page: the way back to another account, or Cancel while the browser is waited for. It is
+                there for the browser sign-in too (empty), so the page, which is centered, does not change height when Cancel shows. */}
+            {(!!services.oauth || !!props.back) && (
+              <View style={{ height: 40, justifyContent: "center" }}>
+                {oauthWaiting ? (
+                  <TextButton plain title={t("cancel")} onPress={() => controller.cancelOAuth()} />
+                ) : (
+                  props.back && !busy && <TextButton plain title={props.back.label} onPress={props.back.onPress} />
+                )}
+              </View>
+            )}
+          </View>
         </View>
       </ScrollView>
       {/* The language, at the bottom right: a borderless name and arrow that opens a menu upwards. */}

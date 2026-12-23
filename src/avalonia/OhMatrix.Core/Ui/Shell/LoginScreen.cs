@@ -59,9 +59,32 @@ public sealed class LoginScreen : Grid {
 
     private readonly TextBlock mismatchText = MakeNote();
     private readonly TextBlock errorText = MakeNote();
+
+    private readonly TextBlock oauthWaitingText = MakeNote(
+        TextAlignment.Center);
+
     private readonly PrimaryButton submitButton = new();
     private readonly TextButton toggleButton = new();
+    private readonly TextButton oauthButton = new();
+
+
+    private readonly Grid leaveSlot = new() {
+        Height = 40
+    };
+
+    private readonly TextButton cancelButton = new();
     private readonly TextButton backButton = new();
+
+    // Sign-in sits lower than account creation, which is long and keeps
+    // the room at the bottom it always had.
+    private readonly Border page = new();
+
+    // The buttons with no background under the form: no gap between them,
+    // and no tint under the pointer.
+    private readonly StackPanel plainButtons = new() {
+        Spacing = 0
+    };
+
     private readonly CornerButton languageButton = new();
 
     private readonly CornerButton zoomButton = new() {
@@ -77,6 +100,7 @@ public sealed class LoginScreen : Grid {
 
     private bool creating;
     private string? revealLocale;
+    private CancellationTokenSource? oauthCheck;
 
     // Registered once for the type: a handler made in the constructor
     // stays in the property's observers for good and runs once for each
@@ -108,6 +132,7 @@ public sealed class LoginScreen : Grid {
                      homeserver, username, password, confirm, token
                  })
             f.TextChanged += (_, _) => Apply();
+        homeserver.TextChanged += (_, _) => ScheduleOAuthCheck();
         password.Submit += (_, _) => {
             if (!creating)
                 Submit();
@@ -116,6 +141,15 @@ public sealed class LoginScreen : Grid {
         token.Submit += (_, _) => Submit();
         submitButton.Click += (_, _) => Submit();
         toggleButton.Click += (_, _) => Toggle();
+        oauthButton.Click += (_, _) => {
+            if (controller.Store.Value.OAuthWaiting || Busy)
+                return;
+            if (controller.Store.Value.OAuthAvailable)
+                _ = controller.OAuthLogin(homeserver.Text.Trim(), creating);
+            else
+                homeserver.Text = "matrix.org";
+        };
+        cancelButton.Click += (_, _) => controller.CancelOAuth();
         backButton.Click += (_, _) => this.back?.OnPress();
         languageButton.Click += (_, _) => OpenLanguages();
         zoom = new ZoomPicker(controller, this, true, time);
@@ -124,6 +158,7 @@ public sealed class LoginScreen : Grid {
         Lifetime.OwnAll(this, languageMenu);
         Lifetime.Watch(this, controller, OnStateChanged);
         Apply();
+        ScheduleOAuthCheck();
     }
 
     public TextField HomeserverField => homeserver;
@@ -133,6 +168,9 @@ public sealed class LoginScreen : Grid {
     public TextField TokenField => token;
     public PrimaryButton SubmitButton => submitButton;
     public TextButton ToggleButton => toggleButton;
+    public TextButton OAuthButton => oauthButton;
+    public TextButton CancelButton => cancelButton;
+    public TextBlock OAuthWaitingText => oauthWaitingText;
     public CornerButton LanguageButton => languageButton;
     public CornerButton ZoomButton => zoomButton;
     public Menu LanguageMenu => languageMenu;
@@ -145,11 +183,12 @@ public sealed class LoginScreen : Grid {
 
     public bool Mismatch => mismatchText.IsVisible;
 
-    private static TextBlock MakeNote()
+    private static TextBlock MakeNote(
+        TextAlignment alignment = TextAlignment.Center)
     {
         return new TextBlock {
             FontSize = 14,
-            TextAlignment = TextAlignment.Center,
+            TextAlignment = alignment,
             TextWrapping = TextWrapping.Wrap,
             IsVisible = false,
         };
@@ -173,6 +212,14 @@ public sealed class LoginScreen : Grid {
         head.Children.Add(words);
 
         submitButton.Margin = new Thickness(0, 4, 0, 0);
+        toggleButton.Plain = oauthButton.Plain = true;
+        cancelButton.Plain = backButton.Plain = true;
+        foreach (var c in new Control[] {
+                     toggleButton, oauthWaitingText, oauthButton, leaveSlot
+                 })
+            plainButtons.Children.Add(c);
+        leaveSlot.Children.Add(backButton);
+        leaveSlot.Children.Add(cancelButton);
         var form = new StackPanel {
             Spacing = 16,
             MaxWidth = 380,
@@ -180,15 +227,11 @@ public sealed class LoginScreen : Grid {
         };
         foreach (var c in new Control[] {
                      head, homeserver, username, password, confirm, token,
-                     mismatchText, errorText, submitButton, toggleButton,
-                     backButton,
+                     mismatchText, errorText, submitButton, plainButtons,
                  })
             form.Children.Add(c);
 
-        var page = new Border {
-            Padding = new Thickness(24, 24, 24, 24 + 104),
-            Child = form
-        };
+        page.Child = form;
         var scroller = new ScrollViewer {
             Content = page,
             HorizontalScrollBarVisibility =
@@ -211,13 +254,34 @@ public sealed class LoginScreen : Grid {
 
     private bool Busy => controller.Store.Value.Auth == AuthStatus.SigningIn;
 
-    private bool Mismatched => creating && confirm.Text.Length > 0 &&
+    /// <summary>matrix.org has its own sign-in page (in the browser): no account fields here, and the button goes there.</summary>
+    private bool AtMatrixOrg =>
+        controller.OAuthPossible && IsMatrixOrg(homeserver.Text);
+
+    private static bool IsMatrixOrg(string typed)
+    {
+        var server = typed.Trim().ToLowerInvariant();
+        var scheme = server.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+            server = server[(scheme + 3)..];
+        var cut = server.IndexOfAny(['/', '?', '#']);
+        if (cut >= 0)
+            server = server[..cut];
+        return server == "matrix.org";
+    }
+
+    private bool Mismatched => !AtMatrixOrg && creating &&
+                               confirm.Text.Length > 0 &&
                                confirm.Text != password.Text;
 
     private bool Ready =>
-        homeserver.Text.Trim().Length > 0 && username.Text.Trim().Length > 0 &&
-        password.Text.Length > 0 &&
-        (!creating || (confirm.Text.Length > 0 && !Mismatched));
+        homeserver.Text.Trim().Length > 0 && (AtMatrixOrg ||
+                                              (username.Text.Trim().Length >
+                                               0 && password.Text.Length > 0 &&
+                                               (!creating ||
+                                                (confirm.Text.Length > 0 &&
+                                                 !Mismatched))));
+
 
     /// <summary>The words for what went wrong, in the language of the person; the network stack's own text is never shown for a network error.</summary>
     private string? WordedError()
@@ -257,6 +321,11 @@ public sealed class LoginScreen : Grid {
         if (!Ready || Busy)
             return;
         var server = homeserver.Text.Trim();
+        if (AtMatrixOrg) {
+            _ = controller.OAuthLogin(server, creating);
+            return;
+        }
+
         var name = username.Text.Trim();
         if (creating) {
             var t = token.Text.Trim();
@@ -272,6 +341,28 @@ public sealed class LoginScreen : Grid {
         confirm.Text = "";
         token.Text = "";
         Apply();
+    }
+
+    // Whether the server offers browser sign-in is asked when the address is typed (and a pause after the last key).
+    private void ScheduleOAuthCheck()
+    {
+        _ = CheckOAuthSoon();
+    }
+
+    private async Task CheckOAuthSoon()
+    {
+        oauthCheck?.Cancel();
+        var cts = new CancellationTokenSource();
+        oauthCheck = cts;
+        try {
+            await Task.Delay(400, cts.Token);
+        } catch (OperationCanceledException) {
+            return;
+        }
+
+        if (cts != oauthCheck)
+            return;
+        await controller.CheckOAuth(homeserver.Text);
     }
 
     private void OnStateChanged(AppState state)
@@ -307,6 +398,7 @@ public sealed class LoginScreen : Grid {
         subtitle.Foreground = new SolidColorBrush(c.Text);
         mismatchText.Foreground = new SolidColorBrush(c.Danger);
         errorText.Foreground = new SolidColorBrush(c.Danger);
+        oauthWaitingText.Foreground = new SolidColorBrush(c.TextSecondary);
 
         title.Text = controller.T("welcome.title");
         subtitle.Text = creating
@@ -326,23 +418,50 @@ public sealed class LoginScreen : Grid {
         }
 
         token.Label = controller.T("register.token");
-        confirm.IsVisible = creating;
-        token.IsVisible = creating;
+        var atMatrixOrg = AtMatrixOrg;
+        username.IsVisible = !atMatrixOrg;
+        password.IsVisible = !atMatrixOrg;
+        confirm.IsVisible = creating && !atMatrixOrg;
+        token.IsVisible = creating && !atMatrixOrg;
 
         mismatchText.Text = controller.T("register.mismatch");
         mismatchText.IsVisible = Mismatched;
         errorText.Text = WordedError();
         errorText.IsVisible = !string.IsNullOrEmpty(errorText.Text);
 
-        submitButton.Title = creating
-            ? controller.T("register.submit")
-            : controller.T("signIn");
+        page.Padding = creating
+            ? new Thickness(24, 24, 24, 24 + 104)
+            : new Thickness(24, 24 + 56, 24, 24 + 56);
+        submitButton.Title = atMatrixOrg
+            ? controller.T("login.goMatrixOrg")
+            : creating
+                ? controller.T("register.submit")
+                : controller.T("signIn");
         submitButton.Loading = Busy;
         submitButton.Disabled = !Ready;
+        var waiting = s.OAuthWaiting;
         toggleButton.Title =
             creating
                 ? controller.T("register.back")
                 : controller.T("register.toggle");
+        toggleButton.IsVisible = !waiting;
+        oauthWaitingText.Text = controller.T("login.oauthWaiting");
+        oauthWaitingText.Height = 40;
+        oauthWaitingText.VerticalAlignment = VerticalAlignment.Center;
+        oauthWaitingText.IsVisible = waiting;
+        cancelButton.Title = controller.T("cancel");
+        cancelButton.IsVisible = waiting;
+        // One row for what leaves the page: the way back to another account,
+        // or Cancel while the browser is waited for. It is there for the
+        // browser sign-in too (empty), so the page, which is centered, does
+        // not change height when Cancel shows.
+        leaveSlot.IsVisible = controller.OAuthPossible || back != null;
+        oauthButton.Title = s.OAuthAvailable
+            ? (creating
+                ? controller.T("login.oauthCreate")
+                : controller.T("login.oauth"))
+            : controller.T("login.useMatrixOrg");
+        oauthButton.IsVisible = controller.OAuthPossible;
         backButton.IsVisible = back != null && !Busy;
         backButton.Title = back?.Label ?? "";
 
