@@ -20,7 +20,17 @@ public sealed class MatrixAuthEngine(
 
     private const string DeviceName = "OhMatrix Desktop";
 
+    /// <summary>The name an OAuth authorization server shows for the app (dynamic client registration's <c>client_name</c>).</summary>
+    private const string OAuthClientName = "OhMatrix";
+
+    /// <summary>The app's website, the <c>client_uri</c> of its OAuth client registration.</summary>
+    private const string OAuthClientUri = "https://ohmatrix.org";
+
     private readonly HttpClient web = http ?? new HttpClient();
+
+    // The browser sign-in waiting for its callback: the SDK keeps the login on its client until it is finished or given up.
+    private Client? oauthClient;
+    private uniffi.matrix_sdk.OAuthAuthorizationData? oauthAuth;
 
     /// <summary>The signed-in client, or null.</summary>
     public Client? Client { get; private set; }
@@ -94,22 +104,123 @@ public sealed class MatrixAuthEngine(
         }
     }
 
+    /// <summary>Whether the homeserver offers sign-in through an OAuth authorization server (MSC2961).</summary>
+    public async Task<bool> OAuthAvailable(string homeserver)
+    {
+        try {
+            var url = await HomeserverAddress.Resolve(homeserver, web);
+            using var res = await web.GetAsync(
+                url.TrimEnd('/') + "/_matrix/client/v1/auth_metadata");
+            if (!res.IsSuccessStatusCode)
+                return false;
+            var meta = JsonNode.Parse(
+                await res.Content.ReadAsStringAsync()) as JsonObject;
+            return meta != null && Text(meta, "issuer") != null &&
+                   Text(meta, "authorization_endpoint") != null;
+        } catch (Exception e) {
+            logger.Exception("MatrixAuthEngine", e);
+            return false;
+        }
+    }
+
+    public async Task<string> OAuthStart(string homeserver, string redirectUri,
+        bool create)
+    {
+        try {
+            var url = await HomeserverAddress.Resolve(homeserver, web);
+            await AbortPendingOAuth();
+            DropStore();
+            var client = await MakeClient(url);
+            try {
+                // Dynamic registration: the app's name and website are all the server needs to know of it.
+                var auth = await client.UrlForOauth(
+                    new OAuthConfiguration(
+                        OAuthClientName,
+                        redirectUri,
+                        OAuthClientUri,
+                        null,
+                        null,
+                        null,
+                        new Dictionary<string, string>()
+                    ),
+                    create ? new OAuthPrompt.Create() : null,
+                    null,
+                    null,
+                    null
+                );
+                oauthClient = client;
+                oauthAuth = auth;
+                return auth.LoginUrl();
+            } catch {
+                client.Dispose();
+                throw;
+            }
+        } catch (Exception e) when (e is not EngineException) {
+            throw Translate(e);
+        }
+    }
+
+    public async Task<Session> OAuthComplete(string callbackUrl)
+    {
+        try {
+            var client = oauthClient;
+            var auth = oauthAuth;
+            oauthClient = null;
+            oauthAuth = null;
+            if (client == null || auth == null)
+                throw new EngineException(EngineErrorCode.Unknown,
+                    "No browser sign-in is in progress.");
+            try {
+                await client.LoginWithOauthCallback(callbackUrl);
+            } catch {
+                try {
+                    await client.AbortOauthAuth(auth);
+                } catch (Exception abortError) {
+                    logger.Exception("MatrixAuthEngine", abortError);
+                }
+
+                auth.Dispose();
+                client.Dispose();
+                throw;
+            }
+
+            auth.Dispose();
+            SetClient(client);
+            return ToSession(client.Session());
+        } catch (Exception e) when (e is not EngineException) {
+            throw Translate(e);
+        }
+    }
+
+    public Task OAuthAbort()
+    {
+        return AbortPendingOAuth();
+    }
+
+    private async Task AbortPendingOAuth()
+    {
+        var client = oauthClient;
+        var auth = oauthAuth;
+        oauthClient = null;
+        oauthAuth = null;
+        if (auth != null && client != null) {
+            try {
+                await client.AbortOauthAuth(auth);
+            } catch (Exception e) {
+                logger.Exception("MatrixAuthEngine", e);
+            }
+        }
+
+        auth?.Dispose();
+        client?.Dispose();
+    }
+
     public async Task Restore(Session session)
     {
         try {
             await WithFreshStoreOnMismatch(async () => {
                 var client = await MakeClient(session.Homeserver);
-                await client.RestoreSession(
-                    new SdkSession(
-                        session.AccessToken,
-                        session.Native,
-                        session.UserId,
-                        session.DeviceId,
-                        session.Homeserver,
-                        null,
-                        SlidingSyncVersion.Native
-                    )
-                );
+                await client.RestoreSession(FromSession(session));
                 SetClient(client);
                 return true;
             });
@@ -196,11 +307,50 @@ public sealed class MatrixAuthEngine(
             .Build();
     }
 
-    // The refresh token, if the server uses them, is kept in Session.Native.
+    // Everything the SDK needs to restore the session that our own fields do not hold (the refresh token of a password session, and
+    // of an OAuth one also the client and token data) is kept in Session.Native, as JSON. A session saved before that (a plain
+    // refresh token) is still read.
     private static Session ToSession(SdkSession s)
     {
+        var extra = new JsonObject();
+        if (s.RefreshToken != null)
+            extra["refreshToken"] = s.RefreshToken;
+        if (s.OauthData != null)
+            extra["oauthData"] = s.OauthData;
         return new Session(s.HomeserverUrl, s.UserId, s.DeviceId, s.AccessToken,
-            s.RefreshToken);
+            extra.ToJsonString());
+    }
+
+    private static SdkSession FromSession(Session s)
+    {
+        string? refreshToken = null;
+        string? oauthData = null;
+        if (s.Native != null) {
+            JsonObject? extra = null;
+            try {
+                extra = JsonNode.Parse(s.Native) as JsonObject;
+            } catch (System.Text.Json.JsonException e) {
+                logger.Exception("MatrixAuthEngine", e);
+            }
+
+            if (extra != null) {
+                refreshToken = Text(extra, "refreshToken");
+                oauthData = Text(extra, "oauthData");
+            } else {
+                refreshToken =
+                    s.Native; // saved by an earlier version: the refresh token itself
+            }
+        }
+
+        return new SdkSession(
+            s.AccessToken,
+            refreshToken,
+            s.UserId,
+            s.DeviceId,
+            s.Homeserver,
+            oauthData,
+            SlidingSyncVersion.Native
+        );
     }
 
     private static string? Text(JsonObject body, string key)

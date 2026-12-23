@@ -423,4 +423,171 @@ public class AppControllerTests {
         Assert.True(Strings.IsLocale(unknown.Locale));
         Assert.NotEqual("xx", unknown.Locale);
     }
+
+    private sealed class OAuthEngine : IAuthEngine {
+        public Func<string, bool> Available = _ => true;
+        public bool? StartedCreate;
+        public int Starts;
+        public int Aborts;
+        public Func<string, Task<Session>>? OnComplete;
+
+        public Task<Session> LoginWithPassword(string homeserver,
+            string username, string password)
+        {
+            return Task.FromException<Session>(new Exception("not here"));
+        }
+
+        public Task<Session> Register(string homeserver, string username,
+            string password, string? token)
+        {
+            return Task.FromException<Session>(new Exception("not here"));
+        }
+
+        public Task<bool> OAuthAvailable(string homeserver)
+        {
+            return Task.FromResult(Available(homeserver));
+        }
+
+        public Task<string> OAuthStart(string homeserver, string redirectUri,
+            bool create)
+        {
+            Starts++;
+            StartedCreate = create;
+            return Task.FromResult("https://auth.example/authorize");
+        }
+
+        public Task<Session> OAuthComplete(string callbackUrl)
+        {
+            return OnComplete != null
+                ? OnComplete(callbackUrl)
+                : Task.FromResult(new Session("https://m.example",
+                    "@me:m.example", "DEV", "tok", "{}"));
+        }
+
+        public Task OAuthAbort()
+        {
+            Aborts++;
+            return Task.CompletedTask;
+        }
+
+        public Task Restore(Session session)
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task Logout()
+        {
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeBrowser : IOAuthBrowser {
+        public string RedirectUri => "http://127.0.0.1:4321/oauth/callback";
+        public readonly List<bool> Cancelled = [];
+
+        public Func<Func<Task<string>>, CancellationToken, Task<string>> Run =
+            async (start, _) =>
+                await start() + "?code=c&state=s1&redirect=" +
+                Uri.EscapeDataString("http://127.0.0.1:4321/oauth/callback");
+
+        public Task<string> Authorize(Func<Task<string>> start,
+            CancellationToken cancel)
+        {
+            return Run(start, cancel);
+        }
+    }
+
+    [Fact]
+    public async Task
+        Browser_sign_in_checks_the_server_and_signs_in_with_the_callback()
+    {
+        var engine = new OAuthEngine {
+            Available = h => h == "m.example"
+        };
+        var browser = new FakeBrowser();
+        var sessions = new MemorySessions();
+        var prefs = new MemoryPreferences();
+        var app = new AppController(engine, sessions, prefs,
+            oauthBrowser: browser);
+        await app.Bootstrap();
+        await app.CheckOAuth("m.example");
+        Assert.True(app.Store.Value.OAuthAvailable);
+        await app.CheckOAuth("other.example");
+        Assert.False(app.Store.Value.OAuthAvailable);
+
+        await app.OAuthLogin(" m.example ");
+        Assert.Equal(AuthStatus.SignedIn, app.Store.Value.Auth);
+        Assert.Equal("@me:m.example", app.Store.Value.UserId);
+        Assert.False(app.Store.Value.OAuthWaiting);
+        Assert.Equal(1, engine.Starts);
+        Assert.False(engine.StartedCreate);
+        Assert.Equal("@me:m.example", sessions.Saved!.UserId);
+        Assert.Equal("m.example", prefs.Saved!.LastHomeserver);
+
+        await app.Logout();
+        await app.OAuthLogin("m.example", true);
+        Assert.True(engine.StartedCreate);
+        Assert.Equal(AuthStatus.SignedIn, app.Store.Value.Auth);
+    }
+
+    [Fact]
+    public async Task Browser_sign_in_can_be_cancelled_silently()
+    {
+        var engine = new OAuthEngine();
+        var waiting = new TaskCompletionSource<string>();
+        var browser = new FakeBrowser {
+            Run = (start, cancel) => {
+                _ = start();
+                cancel.Register(() =>
+                    waiting.TrySetCanceled(cancel));
+                return waiting.Task;
+            },
+        };
+        var app = new AppController(engine, new MemorySessions(),
+            oauthBrowser: browser);
+        await app.Bootstrap();
+        var login = app.OAuthLogin("m.example");
+        Assert.Equal(AuthStatus.SigningIn, app.Store.Value.Auth);
+        Assert.True(app.Store.Value.OAuthWaiting);
+        app.CancelOAuth();
+        await login;
+        Assert.Equal(AuthStatus.SignedOut, app.Store.Value.Auth);
+        Assert.Null(app.Store.Value.AuthError);
+        Assert.False(app.Store.Value.OAuthWaiting);
+        Assert.Equal(1, engine.Aborts);
+    }
+
+    [Fact]
+    public async Task
+        A_failed_browser_sign_in_says_why_and_tells_the_engine_to_give_it_up()
+    {
+        var engine = new OAuthEngine {
+            OnComplete = _ => Task.FromException<Session>(
+                new EngineException(EngineErrorCode.Forbidden,
+                    "Account creation is disabled")),
+        };
+        var app = new AppController(engine, new MemorySessions(),
+            oauthBrowser: new FakeBrowser());
+        await app.Bootstrap();
+        await app.OAuthLogin("m.example", true);
+        Assert.Equal(AuthStatus.SignedOut, app.Store.Value.Auth);
+        Assert.Equal("Account creation is disabled", app.Store.Value.AuthError);
+        Assert.Equal(EngineErrorCode.Forbidden,
+            app.Store.Value.AuthErrorCode);
+        Assert.False(app.Store.Value.OAuthWaiting);
+        Assert.Equal(1, engine.Aborts);
+        Assert.Null(app.Store.Value.Prefs.LastHomeserver);
+    }
+
+    [Fact]
+    public async Task Without_a_browser_there_is_no_browser_sign_in_to_offer()
+    {
+        var engine = new OAuthEngine();
+        var app = new AppController(engine, new MemorySessions());
+        await app.Bootstrap();
+        await app.CheckOAuth("m.example");
+        Assert.False(app.Store.Value.OAuthAvailable);
+        await app.OAuthLogin("m.example");
+        Assert.Equal(0, engine.Starts);
+    }
 }

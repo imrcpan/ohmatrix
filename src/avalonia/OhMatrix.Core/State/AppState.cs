@@ -37,6 +37,12 @@ public sealed record AppState {
     /// <summary>Why the sign-in failed, so that the screen can word it in the language of the person.</summary>
     public EngineErrorCode? AuthErrorCode { get; init; }
 
+    /// <summary>Whether the homeserver typed on the sign-in screen offers OAuth sign-in (the screen then shows signing in with the browser).</summary>
+    public bool OAuthAvailable { get; init; }
+
+    /// <summary>A browser sign-in is waiting for the person in the browser.</summary>
+    public bool OAuthWaiting { get; init; }
+
     public string? UserId { get; init; }
     public string? Homeserver { get; init; }
 

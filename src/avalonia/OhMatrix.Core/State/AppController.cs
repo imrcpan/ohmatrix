@@ -27,7 +27,8 @@ public sealed class AppController(
     ISearchEngine? searchEngine = null,
     ISpacesEngine? spacesEngine = null,
     ITranslator? translator = null,
-    ITranslationCache? translationCache = null
+    ITranslationCache? translationCache = null,
+    IOAuthBrowser? oauthBrowser = null
 ) {
     private static readonly Logger logger = Logger.GetDefault();
 
@@ -102,6 +103,104 @@ public sealed class AppController(
     {
         return SignIn(homeserver,
             () => engine.LoginWithPassword(homeserver, username, password));
+    }
+
+    private CancellationTokenSource? oauthCancel;
+    private int oauthCheck;
+
+    /// <summary>Whether the app can sign in through the browser here (the loopback listener and the system browser).</summary>
+    public bool OAuthPossible => oauthBrowser != null;
+
+    /// <summary>Asks whether the homeserver offers browser sign-in and sets <see cref="AppState.OAuthAvailable"/> for the screen.</summary>
+    public async Task CheckOAuth(string homeserver)
+    {
+        var seq = ++oauthCheck;
+        var typed = homeserver.Trim();
+        if (oauthBrowser == null || typed.Length == 0) {
+            Store.Update(s => s with {
+                OAuthAvailable = false
+            });
+            return;
+        }
+
+        bool ok;
+        try {
+            ok = await engine.OAuthAvailable(typed);
+        } catch (EngineException e) {
+            logger.Exception("AppController", e);
+            ok = false;
+        }
+
+        if (seq == oauthCheck)
+            Store.Update(s => s with {
+                OAuthAvailable = ok
+            });
+    }
+
+    /// <summary>
+    /// Signs in through the server's OAuth authorization server in the browser. <paramref name="create"/> opens account creation on the
+    /// authorization server. Giving up (<see cref="CancelOAuth"/>) goes back to the sign-in screen without an error.
+    /// </summary>
+    public async Task OAuthLogin(string homeserver, bool create = false)
+    {
+        var browser = oauthBrowser;
+        if (browser == null)
+            return;
+        oauthCancel?.Cancel();
+        var cancel = new CancellationTokenSource();
+        oauthCancel = cancel;
+        Store.Update(s => s with {
+            Auth = AuthStatus.SigningIn,
+            AuthError = null,
+            AuthErrorCode = null,
+            OAuthWaiting = true,
+        });
+        try {
+            var callback = await browser.Authorize(
+                () => engine.OAuthStart(homeserver.Trim(), browser.RedirectUri,
+                    create), cancel.Token);
+            if (cancel.IsCancellationRequested)
+                return;
+            var session = await engine.OAuthComplete(callback);
+            await sessions.Save(session);
+            Store.Update(s => s with {
+                Auth = AuthStatus.SignedIn,
+                UserId = session.UserId,
+                Homeserver = session.Homeserver,
+                OAuthWaiting = false,
+            });
+            StartRooms();
+            RememberHomeserver(homeserver);
+        } catch (Exception e) {
+            try {
+                await engine.OAuthAbort();
+            } catch (Exception abortError) {
+                logger.Exception("AppController", abortError);
+            }
+
+            if (cancel.IsCancellationRequested) {
+                // The person cancelled: back to the sign-in screen without a word of error.
+                Store.Update(s => s with {
+                    Auth = AuthStatus.SignedOut,
+                    AuthError = null,
+                    AuthErrorCode = null,
+                    OAuthWaiting = false,
+                });
+            } else {
+                logger.Exception("AppController", e);
+                SignedOut(e.Message, (e as EngineException)?.Code);
+            }
+        } finally {
+            if (oauthCancel == cancel)
+                oauthCancel = null;
+            cancel.Dispose();
+        }
+    }
+
+    /// <summary>Gives up the browser sign-in that is waiting for the person.</summary>
+    public void CancelOAuth()
+    {
+        oauthCancel?.Cancel();
     }
 
     /// <summary>Creates an account on the server and signs in as it (see <see cref="IAuthEngine.Register"/>).</summary>
@@ -1647,19 +1746,24 @@ public sealed class AppController(
                 Homeserver = session.Homeserver,
             });
             StartRooms();
-            // Offered again the next time the sign-in screen is shown (after signing out, or on another account).
-            var typed = homeserver.Trim();
-            if (Store.Value.Prefs.LastHomeserver != typed) {
-                Store.Update(s => s with {
-                    Prefs = s.Prefs with {
-                        LastHomeserver = typed
-                    }
-                });
-                SavePreferences();
-            }
+            RememberHomeserver(homeserver);
         } catch (Exception e) {
             logger.Exception("AppController", e);
             SignedOut(e.Message, (e as EngineException)?.Code);
+        }
+    }
+
+    // Offered again the next time the sign-in screen is shown (after signing out, or on another account).
+    private void RememberHomeserver(string homeserver)
+    {
+        var typed = homeserver.Trim();
+        if (Store.Value.Prefs.LastHomeserver != typed) {
+            Store.Update(s => s with {
+                Prefs = s.Prefs with {
+                    LastHomeserver = typed
+                }
+            });
+            SavePreferences();
         }
     }
 
@@ -1954,6 +2058,7 @@ public sealed class AppController(
             Auth = AuthStatus.SignedOut,
             AuthError = error,
             AuthErrorCode = code,
+            OAuthWaiting = false,
             UserId = null,
             Homeserver = null,
         });

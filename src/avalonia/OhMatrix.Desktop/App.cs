@@ -91,7 +91,8 @@ public class App : Application {
                     search,
                     spaces,
                     translator,
-                    translations
+                    translations,
+                    new OhMatrix.Core.Platform.OAuthBrowser()
                 );
                 return made;
             }
