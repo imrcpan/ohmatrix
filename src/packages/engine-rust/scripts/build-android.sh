@@ -62,6 +62,12 @@ namespaces=$(cd src/generated && ls *.ts | sed 's/\.ts$//' | grep -v -- '-ffi$')
 npx ubrn generate jsi turbo-module --config ubrn.yaml $namespaces
 cp "$index_keep" src/index.ts && rm -f "$index_keep"
 
+# The generated android/build.gradle lists proguard-rules.pro as the module's consumer rules, but ubrn writes that file only in its
+# native-bindings step (the one above, which writes it into the SDK's checkout, not here). The Android Gradle Plugin 8 only warned of
+# a file that is not there; 9 (React Native 0.88) fails the build. The module has no rules to give (its Kotlin side is the push
+# module's), so the file is empty.
+printf '# No consumer rules: this module is called from JavaScript only.\n' > android/proguard-rules.pro
+
 # The generated C++ of the SDK is one huge constructor with a lambda for each of its 1,400 functions, which takes 7 GB to compile.
 # This turns it into a table and a loop (1.5 GB), registering the same functions. See scripts/shrinkBinding.mjs.
 node scripts/shrinkBinding.mjs cpp/generated
