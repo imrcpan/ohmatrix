@@ -18,7 +18,8 @@
             "usesCleartextTraffic": true,
             "minSdkVersion": 26,
             "useLegacyPackaging": true,
-            "buildArchs": ["arm64-v8a"]
+            "buildArchs": ["arm64-v8a"],
+            "extraProguardRules": "-dontwarn org.webrtc.**\n-dontwarn org.jni_zero.**\n"
           }
         }
       ],
