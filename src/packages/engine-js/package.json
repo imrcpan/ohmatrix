@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@ohmatrix/core": "workspace:*",
-    "matrix-js-sdk": "^45.2.0"
+    "matrix-js-sdk": "^45.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
