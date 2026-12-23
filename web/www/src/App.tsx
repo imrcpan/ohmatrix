@@ -6,6 +6,8 @@ import { detectLanguage, LANGUAGES, TEXT, type LangId, type SiteText } from "./i
 import { themes, type Colors } from "./theme.js";
 import { Words } from "./Words.js";
 import logo from "./logo.svg";
+import homeShot from "../../../screenshots/mobile_home_combined.jpg";
+import themeShot from "../../../screenshots/mobile_theme_combined.jpg";
 
 const WIDE = 900;
 const GITHUB = "https://github.com/imrcpan/ohmatrix";
@@ -142,6 +144,11 @@ export function App() {
             ))}
           </View>
         </View>
+      </View>
+
+      <View style={styles.gallery}>
+        <Image source={{ uri: homeShot }} style={styles.shot} accessibilityLabel="OhMatrix" />
+        <Image source={{ uri: themeShot }} style={styles.shot} accessibilityLabel="OhMatrix" />
       </View>
 
       <View nativeID="features" style={styles.section}>
@@ -367,6 +374,9 @@ const styles = StyleSheet.create({
   },
 
   section: { width: "100%", maxWidth: 1040, paddingHorizontal: 24, paddingBottom: 64, gap: 24 },
+  gallery: { width: "100%", maxWidth: 1040, paddingHorizontal: 24, paddingBottom: 64, gap: 24, alignItems: "center" },
+  // The pictures are 4320 x 3200.
+  shot: { width: "100%", aspectRatio: 4320 / 3200, borderRadius: 16 },
   // The title and the cards of a section whose cards are narrower than the section: the two are centred as one block, and the
   // title is laid out from the left with the cards.
   block: { alignSelf: "center", gap: 24 },
