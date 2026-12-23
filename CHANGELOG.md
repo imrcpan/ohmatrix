@@ -6,7 +6,8 @@ A version lists what changed since the version before it.
 
 ## [1.5.2] - 2026.12.24
 
-Support matrix.org OAuth login.
+- Support matrix.org OAuth login.
+- Update version of expo and some other packages.
 
 ## [1.5.1] - 2026.12.17
 
