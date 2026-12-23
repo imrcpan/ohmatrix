@@ -471,3 +471,86 @@ test("push: with the message text hidden, the pusher carries the plain words of 
   expect(seen.at(-1)).toEqual({ lang: "en" });
   app.dispose();
 });
+
+test("browser sign-in: the server offers it only where the platform has a browser, and the callback's session is saved like a password login", async () => {
+  const engine = new MockEngine();
+  let started: [string, string, boolean | undefined] | null = null;
+  const session: Session = { homeserver: "https://m.example", userId: "@me:m.example", deviceId: "DEV", accessToken: "tok" };
+  engine.auth.oauthAvailable = async (h) => h === "m.example";
+  engine.auth.oauthStart = async (h, redirect, create) => {
+    started = [h, redirect, create];
+    return "https://auth.example/authorize";
+  };
+  engine.auth.oauthComplete = async (url) => {
+    expect(url).toBe("https://app.example/oauth-callback.html?code=c&state=s");
+    return session;
+  };
+  const store = memoryStore();
+  const opened: string[] = [];
+  const oauth = {
+    redirectUri: "https://app.example/oauth-callback.html",
+    authorize: async (start: () => Promise<string>) => {
+      opened.push(await start());
+      return "https://app.example/oauth-callback.html?code=c&state=s";
+    },
+  };
+  const app = createAppController(engine, { sessionStore: store, oauth });
+  await app.bootstrap();
+  await app.checkOAuth("m.example");
+  expect(app.store.getState().oauthAvailable).toBe(true);
+  await app.checkOAuth("other.example");
+  expect(app.store.getState().oauthAvailable).toBe(false);
+  await app.oauthLogin("m.example");
+  expect(app.store.getState()).toMatchObject({ auth: "signedIn", userId: "@me:m.example", homeserver: "https://m.example", oauthWaiting: false });
+  expect(started).toEqual(["m.example", "https://app.example/oauth-callback.html", false]);
+  expect(opened).toEqual(["https://auth.example/authorize"]);
+  expect(store.saved).toEqual(session);
+  expect(app.store.getState().prefs.lastHomeserver).toBe("m.example");
+
+  // Without the platform's browser there is nothing to offer.
+  const plain = createAppController(new MockEngine(), { sessionStore: memoryStore() });
+  await plain.bootstrap();
+  await plain.checkOAuth("m.example");
+  expect(plain.store.getState().oauthAvailable).toBe(false);
+});
+
+test("browser sign-in can cancel silently, and a failed sign-in says why and tells the engine to give it up", async () => {
+  const engine = new MockEngine();
+  let aborts = 0;
+  engine.auth.oauthStart = async () => "https://auth.example/authorize";
+  engine.auth.oauthAbort = async () => void aborts++;
+  const app = createAppController(engine, {
+    sessionStore: memoryStore(),
+    oauth: {
+      redirectUri: "org.ohmatrix.app:/oauth/callback",
+      authorize: (start, signal) =>
+        new Promise<string>((resolve, reject) => {
+          void start();
+          signal.addEventListener("abort", () => reject(new Error("cancelled")));
+        }),
+    },
+  });
+  await app.bootstrap();
+  const pending = app.oauthLogin("m.example", true);
+  expect(app.store.getState()).toMatchObject({ auth: "signingIn", oauthWaiting: true });
+  app.cancelOAuth();
+  await pending;
+  expect(app.store.getState()).toMatchObject({ auth: "signedOut", authError: null, authErrorCode: null, oauthWaiting: false });
+  expect(aborts).toBe(1);
+
+  engine.auth.oauthComplete = async () => {
+    throw new EngineError("forbidden", "Account creation is disabled");
+  };
+  const failed = createAppController(engine, {
+    sessionStore: memoryStore(),
+    oauth: { redirectUri: "x:/cb", authorize: async () => "x:/cb?code=1&state=2" },
+  });
+  await failed.bootstrap();
+  await failed.oauthLogin("m.example");
+  expect(failed.store.getState()).toMatchObject({
+    auth: "signedOut",
+    authError: "Account creation is disabled",
+    authErrorCode: "forbidden",
+    oauthWaiting: false,
+  });
+});

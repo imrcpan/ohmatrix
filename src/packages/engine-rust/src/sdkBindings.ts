@@ -354,12 +354,41 @@ export function sdkFromBindings(b: Bindings): Sdk {
     },
   });
 
+  // The OAuth authorization in progress: what the SDK needs to finish or abort it.
+  let oauthAuth: Ffi.OAuthAuthorizationDataLike | undefined;
   const clientOf = (c: Ffi.ClientLike): SdkClient => ({
     userId: () => c.userId(),
     session: () => c.session() as unknown as SdkSession,
     login: (user, password, deviceName) => call(() => c.login(user, password, deviceName, undefined)),
     restore: (s) => call(() => c.restoreSession(s as unknown as Ffi.Session)),
     logout: () => call(() => c.logout()),
+    oauthAvailable: async () => (await call(() => c.homeserverLoginDetails())).supportsOauthLogin(),
+    oauthUrl: (config) =>
+      call(async () => {
+        const data = await c.urlForOauth(
+          {
+            clientName: config.clientName,
+            redirectUri: config.redirectUri,
+            clientUri: config.clientUri,
+            staticRegistrations: new Map(),
+          },
+          config.create ? new b.OAuthPrompt.Create() : undefined,
+          undefined,
+          undefined,
+          undefined,
+        );
+        oauthAuth = data;
+        return data.loginUrl();
+      }),
+    oauthComplete: async (callbackUrl) => {
+      await call(() => c.loginWithOauthCallback(callbackUrl));
+      oauthAuth = undefined;
+    },
+    oauthAbort: async () => {
+      const data = oauthAuth;
+      oauthAuth = undefined;
+      if (data) await call(() => c.abortOauthAuth(data)).catch(() => {});
+    },
     syncService: async () => syncOf(await call(async () => c.syncService().finish())),
     // The patched library has `subscribeToCallEvents` (src/rust/patches/matrix-rust-sdk-call-events.patch); one built without the patch has none, and
     // the app then cannot make calls. Its listener and subscription are the generated `CallEventListener` / `CallEventSubscription`.

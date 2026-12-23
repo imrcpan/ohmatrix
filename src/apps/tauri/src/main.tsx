@@ -8,5 +8,6 @@ import { saveFile } from "./saveFile.js";
 
 const notifications = createTauriNotifications();
 await notifications.refresh();
-// A link goes to the system's browser: the window itself only ever shows the app.
-await startWeb({ notifications, openLink: (url) => void openUrl(url), pickFiles, listFonts, saveFile, downloadFolder });
+// A link goes to the system's browser: the window itself only ever shows the app. Browser sign-in is off: this shell has no
+// callback window of its own to hand the authorization code back.
+await startWeb({ notifications, openLink: (url) => void openUrl(url), pickFiles, listFonts, saveFile, downloadFolder, oauth: null });

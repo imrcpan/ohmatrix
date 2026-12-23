@@ -33,6 +33,12 @@ import type {
 export type Unsubscribe = () => void;
 export type Listener<T> = (value: T) => void;
 
+/** The name an OAuth authorization server shows for the app (dynamic client registration's `client_name`). */
+export const OAUTH_CLIENT_NAME = "OhMatrix";
+
+/** The app's website, the `client_uri` of OAuth client registration: the one address Matrix servers' dynamic registration needs. */
+export const OAUTH_CLIENT_URI = "https://ohmatrix.org";
+
 export interface AuthApi {
   loginWithPassword(homeserver: string, username: string, password: string): Promise<Session>;
   /**
@@ -42,6 +48,22 @@ export interface AuthApi {
    * a registration token needs `token` (`token_required` without it, `token_invalid` when it is not valid).
    */
   register(homeserver: string, username: string, password: string, token?: string): Promise<Session>;
+  /**
+   * Whether the homeserver has an OAuth 2.0 authorization server (the Matrix OAuth API, MSC2961/MSC2965: matrix.org and
+   * other Matrix Authentication Service deployments), so the sign-in screen can offer signing in with the browser.
+   */
+  oauthAvailable(homeserver: string): Promise<boolean>;
+  /**
+   * Starts an OAuth sign-in through the browser: registers this app with the server's authorization server (dynamic
+   * client registration; the app's website is the client URI), and resolves with the URL to open. The server sends the
+   * browser back to `redirectUri` with the code to finish with (`oauthComplete`). `create` asks for a new account
+   * instead of signing in to an existing one. Throws `unsupported` when the homeserver has no authorization server.
+   */
+  oauthStart(homeserver: string, redirectUri: string, create?: boolean): Promise<string>;
+  /** Finishes the OAuth sign-in with the URL the browser came back to (the one holding `code` and `state`), resolving with the session. */
+  oauthComplete(callbackUrl: string): Promise<Session>;
+  /** Gives up an OAuth sign-in that did not finish. */
+  oauthAbort(): Promise<void>;
   restore(session: Session): Promise<void>;
   logout(): Promise<void>;
 }

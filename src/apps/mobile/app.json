@@ -48,7 +48,8 @@
       "./plugins/withAppIcons",
       "./plugins/withDismissSelection",
       "./plugins/withShareTarget",
-      "./plugins/withSplash"
+      "./plugins/withSplash",
+      "./plugins/withOAuthRedirect"
     ]
   }
 }

@@ -208,12 +208,35 @@ export interface SdkSyncService {
   subscribeToRooms(roomIds: string[]): Promise<void>;
 }
 
+/** What the app tells the OAuth authorization server about itself when registering (dynamic client registration). */
+export interface SdkOAuthConfig {
+  /** The name shown to the person on the server's sign-in page. */
+  clientName: string;
+  /** The app's website (the client URI): the one address the Matrix servers' registration needs besides the redirect. */
+  clientUri: string;
+  /** Where the server sends the browser back to with the code. */
+  redirectUri: string;
+  /** Ask for a new account instead of signing in to an existing one. */
+  create: boolean;
+}
+
 export interface SdkClient {
   userId(): string;
   session(): SdkSession;
   login(username: string, password: string, deviceName: string): Promise<void>;
   restore(session: SdkSession): Promise<void>;
   logout(): Promise<void>;
+  /** Whether the homeserver has an OAuth 2.0 authorization server (MSC2961) to sign in with. */
+  oauthAvailable(): Promise<boolean>;
+  /**
+   * Registers this app with the server's authorization server (when it is not registered yet) and gives the URL to open
+   * in the browser. The client keeps the login open until `oauthComplete` or `oauthAbort`.
+   */
+  oauthUrl(config: SdkOAuthConfig): Promise<string>;
+  /** Finishes the OAuth login with the URL the browser was sent back to. */
+  oauthComplete(callbackUrl: string): Promise<void>;
+  /** Gives up the OAuth login in progress. */
+  oauthAbort(): Promise<void>;
   syncService(): Promise<SdkSyncService>;
   /** My name and picture. */
   profile(): Promise<{ displayName?: string | undefined; avatarUrl?: string | undefined }>;

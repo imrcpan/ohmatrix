@@ -119,6 +119,13 @@ export interface AudioClip {
  * Capabilities the platform shell injects into the shared app. Grow this only when shared code
  * needs a native capability (e.g. `notifications`, `filePicker`, `openExternal`).
  */
+/** What an OAuth sign-in needs of an `AbortSignal`: whether the person gave up, and to hear when they do. Written out so this package needs no DOM types. */
+export interface OAuthSignal {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void): void;
+  removeEventListener(type: "abort", listener: () => void): void;
+}
+
 export interface PlatformServices {
   sessionStore: SessionStore;
   /** The version of this build, shown in Settings. The shell sets it from the build; absent in development. */
@@ -194,6 +201,25 @@ export interface PlatformServices {
   appLogo?(): string;
   /** Open a link outside the app (a browser tab). Absent = links are inert. */
   openLink?(url: string): void;
+  /**
+   * Signing in with the browser through the server's OAuth 2.0 authorization server (MSC2961). Absent = the sign-in
+   * screen offers no OAuth sign-in here.
+   */
+  oauth?: {
+    /**
+     * The URI the authorization server sends the browser back to: the app's own scheme on a phone
+     * (`org.ohmatrix.app:/oauth/callback`), a page of the app on the web. Registered with the server by dynamic client
+     * registration.
+     */
+    readonly redirectUri: string;
+    /**
+     * Opens the sign-in page in the browser and resolves with the URL the authorization server sent it back to (the one
+     * starting with `redirectUri`, holding the code). `start` gives the address once it is known: the client is
+     * registered with the server first, and a browser window may be opened before that, while the click still counts as
+     * the person's action. Rejects when the person gives up (`signal` is aborted, or the window is closed).
+     */
+    authorize(start: () => Promise<string>, signal: OAuthSignal): Promise<string>;
+  };
   /**
    * Save/open a resolved file URL (e.g. trigger a browser download). Resolves to "saved" when the file went into the
    * device's own library (the photo gallery), so the app can say so; a download or a share sheet shows itself.

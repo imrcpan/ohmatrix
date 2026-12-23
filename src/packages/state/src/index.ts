@@ -20,6 +20,7 @@ import {
   logWhole,
   type PublicRoom,
   type MxcUri,
+  type OAuthSignal,
   type PlatformServices,
   type Session,
   type RoomId,
@@ -67,6 +68,10 @@ export interface AppState {
   authError: string | null;
   /** Why sign-in failed, so the screen can word it in the user's language. */
   authErrorCode: EngineErrorCode | null;
+  /** Whether the homeserver typed on the sign-in screen offers OAuth sign-in (the screen then shows signing in with the browser). */
+  oauthAvailable: boolean;
+  /** An OAuth sign-in is waiting for the person in the browser. */
+  oauthWaiting: boolean;
   userId: UserId | null;
   homeserver: string | null;
   syncState: SyncState;
@@ -136,6 +141,12 @@ export interface AppController {
   login(homeserver: string, username: string, password: string): Promise<void>;
   /** Create an account on the server and sign in as it (see `AuthApi.register`). */
   register(homeserver: string, username: string, password: string, token?: string): Promise<void>;
+  /** Check whether the homeserver offers OAuth sign-in; sets `oauthAvailable` for the screen. */
+  checkOAuth(homeserver: string): Promise<void>;
+  /** Sign in through the server's OAuth authorization server in the browser (see `PlatformServices.oauth`); `create` opens account creation. */
+  oauthLogin(homeserver: string, create?: boolean): Promise<void>;
+  /** Give up the OAuth sign-in that is waiting for the browser. */
+  cancelOAuth(): void;
   logout(): Promise<void>;
   /** Update and persist preferences (theme, language, sidebar width...). */
   setPreferences(patch: Partial<Preferences>): void;
@@ -303,6 +314,8 @@ export function createAppController(engine: MatrixEngine, services: PlatformServ
     auth: "booting",
     authError: null,
     authErrorCode: null,
+    oauthAvailable: false,
+    oauthWaiting: false,
     userId: null,
     homeserver: null,
     syncState: "stopped",
@@ -447,7 +460,17 @@ export function createAppController(engine: MatrixEngine, services: PlatformServ
       sidebarPage: "chats",
       roomInfoOpen: false,
       infoPage: null,
+      oauthWaiting: false,
     });
+  };
+
+  const rememberHomeserver = (homeserver: string) => {
+    // Offered again the next time the sign-in screen is shown (after signing out, or on another account).
+    const typed = homeserver.trim();
+    if (store.getState().prefs.lastHomeserver !== typed) {
+      set((s) => ({ prefs: { ...s.prefs, lastHomeserver: typed } }));
+      void services.preferences?.save(store.getState().prefs).catch(() => {});
+    }
   };
 
   /** Signing in and registering end the same way: keep the session, remember the server, start syncing. */
@@ -457,16 +480,82 @@ export function createAppController(engine: MatrixEngine, services: PlatformServ
       const session = await start();
       await services.sessionStore.save(session);
       set({ auth: "signedIn", userId: session.userId, homeserver: session.homeserver });
-      // Offered again the next time the sign-in screen is shown (after signing out, or on another account).
-      const typed = homeserver.trim();
-      if (store.getState().prefs.lastHomeserver !== typed) {
-        set((s) => ({ prefs: { ...s.prefs, lastHomeserver: typed } }));
-        void services.preferences?.save(store.getState().prefs).catch(() => {});
-      }
+      rememberHomeserver(homeserver);
       await engine.sync.start();
       void syncPush();
     } catch (e) {
       signedOut(messageOf(e), e instanceof EngineError ? e.code : null);
+    }
+  };
+
+  /** One OAuth sign-in at a time: cancelling tells the platform to stop waiting for the browser. */
+  type OAuthRun = { signal: OAuthSignal; abort(): void; aborted(): boolean };
+  const oauthSignal = (): OAuthRun => {
+    let aborted = false;
+    const listeners = new Set<() => void>();
+    return {
+      signal: {
+        get aborted() {
+          return aborted;
+        },
+        addEventListener: (_type: "abort", listener: () => void) => {
+          listeners.add(listener);
+        },
+        removeEventListener: (_type: "abort", listener: () => void) => {
+          listeners.delete(listener);
+        },
+      },
+      abort() {
+        if (aborted) return;
+        aborted = true;
+        for (const l of [...listeners]) l();
+        listeners.clear();
+      },
+      aborted: () => aborted,
+    };
+  };
+  let oauthRun: OAuthRun | null = null;
+  let oauthCheck = 0;
+
+  /** Asks the engine whether the server has an OAuth authorization server; only the latest check counts (the address is being typed). */
+  const checkOAuth = async (homeserver: string) => {
+    const seq = ++oauthCheck;
+    const typed = homeserver.trim();
+    if (!services.oauth || !typed) {
+      set({ oauthAvailable: false });
+      return;
+    }
+    const ok = await engine.auth.oauthAvailable(typed).catch(() => false);
+    if (seq === oauthCheck) set({ oauthAvailable: ok });
+  };
+
+  const oauthLogin = async (homeserver: string, create = false) => {
+    const oauth = services.oauth;
+    if (!oauth) return;
+    oauthRun?.abort();
+    const run = oauthSignal();
+    oauthRun = run;
+    set({ auth: "signingIn", authError: null, authErrorCode: null, oauthWaiting: true });
+    try {
+      const callback = await oauth.authorize(() => engine.auth.oauthStart(homeserver.trim(), oauth.redirectUri, create), run.signal);
+      if (run.aborted()) return;
+      const session = await engine.auth.oauthComplete(callback);
+      await services.sessionStore.save(session);
+      set({ auth: "signedIn", userId: session.userId, homeserver: session.homeserver, oauthWaiting: false });
+      rememberHomeserver(homeserver);
+      await engine.sync.start();
+      void syncPush();
+    } catch (e) {
+      await engine.auth.oauthAbort().catch(() => {});
+      if (run.aborted()) {
+        // The person cancelled: back to the sign-in screen without a word of error.
+        set({ auth: "signedOut", authError: null, authErrorCode: null, oauthWaiting: false });
+      } else {
+        signedOut(messageOf(e), e instanceof EngineError ? e.code : null);
+        set({ oauthWaiting: false });
+      }
+    } finally {
+      if (oauthRun === run) oauthRun = null;
     }
   };
 
@@ -544,6 +633,9 @@ export function createAppController(engine: MatrixEngine, services: PlatformServ
     },
     login: (homeserver, username, password) => signIn(homeserver, () => engine.auth.loginWithPassword(homeserver, username, password)),
     register: (homeserver, username, password, token) => signIn(homeserver, () => engine.auth.register(homeserver, username, password, token)),
+    checkOAuth,
+    oauthLogin,
+    cancelOAuth: () => oauthRun?.abort(),
     async logout() {
       try {
         // The pusher goes first, while the session still works; a failure must not keep the user from signing out.

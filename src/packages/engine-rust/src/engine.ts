@@ -39,6 +39,8 @@ import {
   withoutStickers,
   writeGroups,
   newShortcode,
+  OAUTH_CLIENT_NAME,
+  OAUTH_CLIENT_URI,
   parsePack,
   writePack,
 } from "@ohmatrix/core";
@@ -101,6 +103,8 @@ const unsupported = (what: string) => new EngineError("unsupported", `${what} is
  */
 export class RustEngineCore implements MatrixEngine {
   private client: SdkClient | null = null;
+  /** The client of an OAuth sign-in that is waiting for the browser: the SDK keeps the login on it until it is finished or given up. */
+  private oauthClient: SdkClient | null = null;
   private syncService: SdkSyncService | null = null;
   private tasks: SdkTask[] = [];
   private syncState: SyncState = "stopped";
@@ -243,6 +247,58 @@ export class RustEngineCore implements MatrixEngine {
         const session = await register(this.fetch(), await this.resolve(homeserver), username, password, DEVICE_NAME, token);
         await this.auth.restore(session);
         return session;
+      }),
+    oauthAvailable: (homeserver) =>
+      guard(async () => {
+        try {
+          const base = await this.resolve(homeserver);
+          const res = await this.fetch()(`${base}/_matrix/client/v1/auth_metadata`, { headers: { Accept: "application/json" } });
+          if (!res.ok) return false;
+          const meta = (await res.json()) as { issuer?: unknown; authorization_endpoint?: unknown };
+          return typeof meta.issuer === "string" && typeof meta.authorization_endpoint === "string";
+        } catch {
+          return false;
+        }
+      }),
+    oauthStart: (homeserver, redirectUri, create) =>
+      guard(async () => {
+        const previous = this.oauthClient;
+        this.oauthClient = null;
+        if (previous) void previous.oauthAbort().catch(() => {});
+        const client = await this.makeClient(await this.resolve(homeserver));
+        const url = await client.oauthUrl({
+          clientName: OAUTH_CLIENT_NAME,
+          clientUri: OAUTH_CLIENT_URI,
+          redirectUri,
+          create: !!create,
+        });
+        this.oauthClient = client;
+        return url;
+      }),
+    oauthComplete: (callbackUrl) =>
+      guard(async () => {
+        const client = this.oauthClient;
+        if (!client) throw new EngineError("unknown", "No OAuth sign-in is in progress");
+        try {
+          await client.oauthComplete(callbackUrl);
+        } catch (e) {
+          this.oauthClient = null;
+          await client.oauthAbort().catch(() => {});
+          throw e;
+        }
+        this.oauthClient = null;
+        this.client = client;
+        this.calls.attach(client);
+        void this.loadProfile();
+        this.watchSecurity();
+        void this.watchVerification()?.catch(() => {});
+        return toSession(client.session());
+      }),
+    oauthAbort: () =>
+      guard(async () => {
+        const client = this.oauthClient;
+        this.oauthClient = null;
+        if (client) await client.oauthAbort().catch(() => {});
       }),
     restore: (session: Session) =>
       guard(async () => {

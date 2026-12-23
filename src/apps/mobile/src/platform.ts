@@ -410,6 +410,8 @@ function appIconsService(): Pick<AppServices, "appIcons" | "appLogo"> {
 
 /** Where Matrix homeservers post a push for this app, and the id the gateway knows the app by (the Firebase project is behind it). */
 const PUSH_APP_ID = "org.ohmatrix.app";
+/** Where the OAuth authorization server sends the browser back to: the app's own scheme (the package name, as Matrix servers want a scheme with a dot). */
+const OAUTH_REDIRECT = "org.ohmatrix.app:/oauth/callback";
 const PUSH_GATEWAY = process.env["EXPO_PUBLIC_PUSH_GATEWAY"] || "https://push.ohmatrix.org/_matrix/push/v1/notify";
 
 /**
@@ -529,6 +531,47 @@ export function phoneServices(): AppServices {
       await Clipboard.setStringAsync(text);
     },
     openLink: (url) => void Linking.openURL(url).catch(() => {}),
+    oauth: {
+      // The app's own reverse-DNS scheme (registered by the Android manifest and the iOS URL types): Matrix's authorization
+      // servers accept a private-use scheme with a dot, and send the browser back into the app with it.
+      redirectUri: OAUTH_REDIRECT,
+      authorize: (start, signal) =>
+        new Promise<string>((resolve, reject) => {
+          let done = false;
+          const handler: { onUrl?: (url: string) => void } = {};
+          const sub = Linking.addEventListener("url", (e) => handler.onUrl?.(e.url));
+          const finish = (url?: string, error?: Error) => {
+            if (done) return;
+            done = true;
+            sub.remove();
+            signal.removeEventListener("abort", onAbort);
+            if (url) resolve(url);
+            else reject(error ?? new Error("OAuth cancelled"));
+          };
+          const onAbort = () => finish(undefined, new Error("OAuth cancelled"));
+          handler.onUrl = (url) => {
+            if (url.startsWith(OAUTH_REDIRECT)) finish(url);
+          };
+          signal.addEventListener("abort", onAbort);
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          void (async () => {
+            try {
+              const url = await start();
+              const initial = await Linking.getInitialURL();
+              if (initial && initial.startsWith(OAUTH_REDIRECT)) {
+                finish(initial);
+                return;
+              }
+              await Linking.openURL(url);
+            } catch (e) {
+              finish(undefined, e instanceof Error ? e : new Error(String(e)));
+            }
+          })();
+        }),
+    },
     saveFile: saveToDevice,
   };
 }

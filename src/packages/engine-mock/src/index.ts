@@ -41,6 +41,14 @@ export class MockEngine implements MatrixEngine {
       this.me = `@${username}:${homeserver.replace(/^https?:\/\//, "").replace(/\/.*$/, "")}`;
       return { homeserver, userId: this.me, deviceId: "MOCK", accessToken: "mock" };
     },
+    oauthAvailable: async (_homeserver: string) => false,
+    oauthStart: async (_homeserver: string, _redirectUri: string, _create?: boolean): Promise<string> => {
+      throw new EngineError("unsupported", "OAuth sign-in is not available here");
+    },
+    oauthComplete: async (_callbackUrl: string): Promise<Session> => {
+      throw new EngineError("unsupported", "OAuth sign-in is not available here");
+    },
+    oauthAbort: async () => {},
     restore: async (session: Session) => {
       this.me = session.userId;
     },

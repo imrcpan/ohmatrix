@@ -17,7 +17,7 @@ import { installRouter } from "./router.js";
  * Starts the app in the page: the browser's own services, and any of them replaced by `overrides` (another platform that shows this same
  * page in its own window, with what the browser does not do there).
  */
-export async function startWeb(overrides: Partial<AppServices> = {}): Promise<void> {
+export async function startWeb(overrides: Omit<Partial<AppServices>, "oauth"> & { oauth?: AppServices["oauth"] | null } = {}): Promise<void> {
   // The session (access token) is encrypted with a non-extractable WebCrypto key before it is stored.
   const secureBox = createSecureBox();
   const accounts = createSecureAccountStore(secureBox);
@@ -75,6 +75,57 @@ export async function startWeb(overrides: Partial<AppServices> = {}): Promise<vo
   // The log the app shows in Settings > Advanced options starts here.
   installLog();
 
+  // A page of this app hands the callback URL back to the window that opened it (see public/oauth-callback.html).
+  const defaultOAuth: AppServices["oauth"] = {
+    redirectUri: new URL("/oauth-callback.html", location.origin).href,
+    authorize: (start, signal) =>
+      new Promise<string>((resolve, reject) => {
+        // Opened at once, while the click still counts: the browser then lets the window open. The address comes when the
+        // client is registered with the server and the URL is built.
+        const win = window.open("", "_blank", "popup,width=520,height=720");
+        if (!win) {
+          reject(new Error("The browser blocked the sign-in window."));
+          return;
+        }
+        const redirect = new URL("/oauth-callback.html", location.origin).href;
+        let done = false;
+        const poll: { id?: ReturnType<typeof setInterval> } = {};
+        const finish = (url?: string, error?: Error) => {
+          if (done) return;
+          done = true;
+          window.removeEventListener("message", onMessage);
+          signal.removeEventListener("abort", onAbort);
+          if (poll.id !== undefined) clearInterval(poll.id);
+          if (!win.closed) win.close();
+          if (url) resolve(url);
+          else reject(error ?? new Error("OAuth cancelled"));
+        };
+        const onMessage = (e: MessageEvent) => {
+          if (e.origin !== location.origin) return;
+          const data = e.data as { source?: unknown; url?: unknown } | null;
+          if (data?.source === "ohmatrix-oauth" && typeof data.url === "string" && data.url.startsWith(redirect)) finish(data.url);
+        };
+        const onAbort = () => finish(undefined, new Error("OAuth cancelled"));
+        poll.id = setInterval(() => {
+          if (win.closed) finish(undefined, new Error("OAuth cancelled"));
+        }, 400);
+        window.addEventListener("message", onMessage);
+        signal.addEventListener("abort", onAbort);
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        void start().then(
+          (url) => {
+            if (!done) win.location.href = url;
+          },
+          (e) => finish(undefined, e instanceof Error ? e : new Error(String(e))),
+        );
+      }),
+  };
+
+  // A shell that has no browser window of its own for the callback passes oauth: null and gets no browser sign-in.
+  const { oauth: oauthOverride, ...overridesRest } = overrides;
   const services: AppServices = {
     // The sign-in screen draws the page's own icon, logo/colorful/1.svg (the same file as the favicon).
     appLogo: () => logoSvg,
@@ -89,6 +140,7 @@ export async function startWeb(overrides: Partial<AppServices> = {}): Promise<vo
     // The input bar offers voice messages only; a video is sent as a file.
     recordKinds: ["audio"],
     openLink: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+    ...(oauthOverride === null ? {} : { oauth: oauthOverride ?? defaultOAuth }),
     receiveFiles,
     copyText: (text) => navigator.clipboard.writeText(text),
     pickFiles: () =>
@@ -117,7 +169,7 @@ export async function startWeb(overrides: Partial<AppServices> = {}): Promise<vo
       a.download = filename;
       a.click();
     },
-    ...overrides,
+    ...overridesRest,
   };
   /** Prefilled on the sign-in screen. Override at build time with VITE_DEFAULT_HOMESERVER (e.g. a local test server). */
   const DEFAULT_HOMESERVER = "matrix.org";
@@ -127,7 +179,12 @@ export async function startWeb(overrides: Partial<AppServices> = {}): Promise<vo
     accounts,
     legacySessions,
     services,
-    makeEngine: () => new JsSdkEngine({ storageKey: createCryptoKeyProvider(secureBox) }),
+    makeEngine: () =>
+      new JsSdkEngine({
+        storageKey: createCryptoKeyProvider(secureBox),
+        // A refreshed OAuth token replaces the saved session of its account (upsert keeps the account in place).
+        onSessionChanged: (session) => void accounts.upsert({ session }).catch(() => {}),
+      }),
   });
 
   // Development only: lets tests and the console poke the running app (`controller` is always the one on screen).

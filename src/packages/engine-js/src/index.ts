@@ -18,6 +18,7 @@ import {
   RoomType,
   RoomMemberEvent,
   RoomStateEvent,
+  OAuth2,
   type MatrixClient,
   type MatrixEvent,
   type Room,
@@ -58,6 +59,8 @@ import {
   type TimelineHandle,
   type TimelineItem,
   diffTimeline,
+  OAUTH_CLIENT_NAME,
+  OAUTH_CLIENT_URI,
   resolveHomeserver,
   reuseRooms,
   STICKER_PACK_EVENT,
@@ -82,6 +85,7 @@ import { childRooms, isDirectRoom } from "./spaces.js";
 import { mediaKindOf } from "./sharedMedia.js";
 import { JsSecurity, SecretKeyCache } from "./security.js";
 import { JsCalls } from "./calls.js";
+import { applicationTypeOf, codeOfCallback, deviceIdOfScope, randomState } from "./oauth.js";
 
 function wrap(e: unknown): EngineError {
   if (e instanceof EngineError) return e;
@@ -201,6 +205,32 @@ export interface JsSdkEngineOptions {
    * written unencrypted.
    */
   storageKey?: StorageKeyProvider;
+  /** Called when the tokens of an OAuth session are refreshed, so the new session can replace the saved one. */
+  onSessionChanged?: (session: Session) => void;
+}
+
+/** What `Session.native` holds for this engine: the tokens an OAuth session needs to restore and refresh itself. */
+interface NativeSession {
+  refreshToken?: string;
+  oauthClientId?: string;
+}
+
+function nativeOf(s: Session): NativeSession {
+  if (!s.native) return {};
+  try {
+    const v = JSON.parse(s.native) as NativeSession;
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {}; // a damaged value is the same as none
+  }
+}
+
+/** An OAuth sign-in waiting for the browser: what completing it needs. */
+interface PendingOAuth {
+  baseUrl: string;
+  oauth: OAuth2;
+  state: string;
+  redirectUri: string;
 }
 
 export interface StorageKeyProvider {
@@ -292,6 +322,8 @@ export class JsSdkEngine implements MatrixEngine {
   );
 
   private client: MatrixClient | null = null;
+  /** The OAuth sign-in waiting for the browser, if any: what completing the callback needs. */
+  private oauthPending: PendingOAuth | null = null;
   private syncListeners = new Set<Listener<SyncState>>();
   private roomListeners = new Set<Listener<ListUpdate<RoomSummary>[]>>();
   private roomEmitPending = false;
@@ -803,14 +835,26 @@ export class JsSdkEngine implements MatrixEngine {
    * cache cannot be opened. (Events of encrypted rooms are stored as received, i.e. still encrypted.)
    */
   private async createClientWithCache(s: Session): Promise<MatrixClient> {
+    let current = s;
+    let native = nativeOf(s);
+    const oauth = native.refreshToken && native.oauthClientId ? { refreshToken: native.refreshToken, oauthClientId: native.oauthClientId } : undefined;
     const make = (store: MemoryStore) =>
       createClient({
-        baseUrl: s.homeserver,
-        accessToken: s.accessToken,
-        userId: s.userId,
-        deviceId: s.deviceId,
+        baseUrl: current.homeserver,
+        accessToken: current.accessToken,
+        userId: current.userId,
+        deviceId: current.deviceId,
         store,
         cryptoCallbacks: this.secretKeys.callbacks,
+        ...(oauth && {
+          ...oauth,
+          // The server rotates the refresh token: the saved session must carry the new one, or a reload after the old one is spent cannot restore it.
+          onTokenRefresh: (tokens: { accessToken: string; refreshToken?: string }) => {
+            native = { ...native, ...(tokens.refreshToken && { refreshToken: tokens.refreshToken }) };
+            current = { ...current, accessToken: tokens.accessToken, native: JSON.stringify(native) };
+            this.options.onSessionChanged?.(current);
+          },
+        }),
       });
     const memory = () => new MemoryStore({ localStorage: globalThis.localStorage });
     const idb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
@@ -991,6 +1035,61 @@ export class JsSdkEngine implements MatrixEngine {
         await this.auth.restore(session);
         return session;
       }),
+    oauthAvailable: (homeserver: string) =>
+      guard(async () => {
+        const baseUrl = await resolveHomeserver(homeserver);
+        try {
+          const metadata = await createClient({ baseUrl, localTimeoutMs: 20_000 }).getAuthMetadata();
+          return !!metadata.registration_endpoint && metadata.grant_types_supported.includes("authorization_code");
+        } catch {
+          return false; // no authorization server, or one this client cannot register with
+        }
+      }),
+    oauthStart: (homeserver: string, redirectUri: string, create?: boolean) =>
+      guard(async () => {
+        this.oauthPending = null;
+        const baseUrl = await resolveHomeserver(homeserver);
+        const metadata = await createClient({ baseUrl, localTimeoutMs: 20_000 }).getAuthMetadata();
+        // Dynamic registration: the app's name and website are all the server needs to know of it.
+        const clientId = await OAuth2.registerClient(metadata, {
+          client_name: OAUTH_CLIENT_NAME,
+          client_uri: OAUTH_CLIENT_URI,
+          redirect_uris: [redirectUri] as [string],
+          application_type: applicationTypeOf(redirectUri),
+        });
+        const oauth = new OAuth2(metadata, { clientId });
+        const state = randomState();
+        const url = await oauth.generateAuthorizationCodeGrantUrl(state, redirectUri, "query", create ? "create" : undefined);
+        this.oauthPending = { baseUrl, oauth, state, redirectUri };
+        return url;
+      }),
+    oauthComplete: (callbackUrl: string) =>
+      guard(async () => {
+        const pending = this.oauthPending;
+        this.oauthPending = null;
+        if (!pending) throw new EngineError("unknown", "No OAuth sign-in is in progress");
+        const code = codeOfCallback(callbackUrl, pending.state);
+        const tokens = await pending.oauth.completeAuthorizationCodeGrant(code, pending.redirectUri);
+        const who = await createClient({ baseUrl: pending.baseUrl, accessToken: tokens.access_token, localTimeoutMs: 20_000 }).whoami();
+        const deviceId = deviceIdOfScope(tokens.scope) ?? who.device_id;
+        if (!deviceId) throw new EngineError("unknown", "The server did not name the device of this sign-in.");
+        const native: NativeSession = {
+          ...(tokens.refresh_token && { refreshToken: tokens.refresh_token }),
+          oauthClientId: pending.oauth.context.clientId,
+        };
+        const session: Session = {
+          homeserver: pending.baseUrl,
+          userId: who.user_id,
+          deviceId,
+          accessToken: tokens.access_token,
+          native: JSON.stringify(native),
+        };
+        await this.auth.restore(session);
+        return session;
+      }),
+    oauthAbort: async () => {
+      this.oauthPending = null;
+    },
     restore: (s: Session) =>
       guard(async () => {
         await this.sync.stop();

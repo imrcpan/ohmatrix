@@ -220,6 +220,24 @@ class FakeClient implements SdkClient {
   async logout() {
     this.loggedOut = true;
   }
+  oauthSupported = true;
+  oauthConfigs: import("./sdk.js").SdkOAuthConfig[] = [];
+  oauthCallback: string | null = null;
+  oauthAborts = 0;
+  async oauthAvailable() {
+    return this.oauthSupported;
+  }
+  async oauthUrl(config: import("./sdk.js").SdkOAuthConfig) {
+    this.oauthConfigs.push(config);
+    return "https://auth.example/authorize?client_id=test";
+  }
+  async oauthComplete(callbackUrl: string) {
+    this.oauthCallback = callbackUrl;
+  }
+  async oauthAbort() {
+    this.oauthAborts++;
+    this.oauthCallback = null;
+  }
   async syncService() {
     return this.sync;
   }
@@ -1234,4 +1252,37 @@ test("sticker groups are kept in the account; a bad icon is refused; removing a 
   await expect(engine.stickers.uploadGroupIcon({ name: "i.svg", mimeType: "image/svg+xml", size: 3, data: "/x" })).rejects.toMatchObject({
     code: "unsupported_type",
   });
+});
+
+test("browser sign-in: the server is asked for its auth metadata, the client is registered with the app's name and website, and the callback finishes the SDK login", async () => {
+  const asked: string[] = [];
+  const { engine, client } = make(async (url) => {
+    asked.push(url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ issuer: "https://auth.example", authorization_endpoint: "https://auth.example/authorize" }),
+    };
+  });
+  expect(await engine.auth.oauthAvailable("http://s")).toBe(true);
+  expect(asked).toEqual(["http://s/_matrix/client/v1/auth_metadata"]);
+
+  const url = await engine.auth.oauthStart("http://s", "org.ohmatrix.app:/oauth/callback", true);
+  expect(url).toBe("https://auth.example/authorize?client_id=test");
+  expect(client.oauthConfigs).toEqual([
+    { clientName: "OhMatrix", clientUri: "https://ohmatrix.org", redirectUri: "org.ohmatrix.app:/oauth/callback", create: true },
+  ]);
+
+  const session = await engine.auth.oauthComplete("org.ohmatrix.app:/oauth/callback?code=c&state=s");
+  expect(client.oauthCallback).toBe("org.ohmatrix.app:/oauth/callback?code=c&state=s");
+  expect(session.userId).toBe("@me:s");
+  expect(JSON.parse(session.native!)).toMatchObject({ slidingSyncVersion: "native" });
+
+  // An older sign-in is given up when a new one starts or the person cancels.
+  await engine.auth.oauthStart("http://s", "org.ohmatrix.app:/oauth/callback", false);
+  await engine.auth.oauthAbort();
+  expect(client.oauthAborts).toBe(1);
+
+  const withoutServer = make(async () => ({ ok: false, status: 404, json: async () => ({}) }));
+  expect(await withoutServer.engine.auth.oauthAvailable("http://s")).toBe(false);
 });
