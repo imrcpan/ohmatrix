@@ -4,6 +4,10 @@ All notable changes to OhMatrix are written here, newest first. The text of a ve
 takes the section whose heading is `## [x.y.z]`; a version with no section gets the notes GitHub generates from the commits).
 A version lists what changed since the version before it.
 
+## [1.5.2] - 2026.12.24
+
+Support matrix.org OAuth login.
+
 ## [1.5.1] - 2026.12.17
 
 Use Satori GC for desktop.
