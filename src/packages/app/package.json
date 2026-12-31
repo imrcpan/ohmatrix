@@ -18,7 +18,7 @@
     "@ohmatrix/ui": "workspace:*",
     "react": "19.3.0",
     "react-native": "0.88.2",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2",
