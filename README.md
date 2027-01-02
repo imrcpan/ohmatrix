@@ -12,6 +12,10 @@
 
 ![](screenshots/mobile_theme_combined.jpg)
 
+## Code repo
+
+GitHub: https://github.com/imrcpan/ohmatrix
+
 ## Platform Support
 
 - **Web**: Ready to use (landscape & portrait supported)
